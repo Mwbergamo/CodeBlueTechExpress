@@ -57,8 +57,19 @@
   var S = {
     signedIn: false, tab: 'requests', filter: 'action', sort: 'when',
     day: UPCOMING[0], capacity: {}, defaultCap: DEFAULT_CAP, appts: [], outbox: [], modal: null, toast: '', flash: null,
-    checking: !DEMO, csrf: '', me: null, busy: false, cwOn: false, cwWarning: '', warning: ''
+    checking: !DEMO, csrf: '', me: null, busy: false, cwOn: false, cwWarning: '', warning: '',
+    inv: [], holds: [], invQ: '', holdView: 'active'
   };
+
+  /* ---------------------------------------------------------------- inventory helpers */
+  var CATS = ['Laptops', 'Desktops', 'Monitors', 'Printers & Ink', 'Networking', 'Accessories', 'Other'];
+  var MAX_PHOTOS = 5, HOLD_HOURS = 48;
+  var money = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+  function when(ts) { var d = new Date(ts), h = d.getHours(); return DOW[d.getDay()] + ' ' + MON[d.getMonth()] + ' ' + d.getDate() + ', ' + (h % 12 || 12) + ':' + pad(d.getMinutes()) + ' ' + (h < 12 ? 'AM' : 'PM'); }
+  function holdState(h) { return (h.status === 'active' && h.expires < Date.now()) ? 'expired' : h.status; }
+  function heldQty(id) { return S.holds.filter(function (h) { return h.itemId === id && holdState(h) === 'active'; }).reduce(function (n, h) { return n + h.qty; }, 0); }
+  function itemById(id) { return S.inv.filter(function (i) { return i.id === id; })[0]; }
+  function left(ts) { var m = Math.max(0, Math.round((ts - Date.now()) / 60000)), h = Math.floor(m / 60); return h >= 1 ? h + ' h left' : m + ' min left'; }
 
   /* ---------------------------------------------------------------- server (live mode) */
   function call(method, body) {
@@ -72,6 +83,7 @@
     S.appts = j.appts || []; S.capacity = {};
     for (var k in (j.capacity || {})) { if (Object.prototype.hasOwnProperty.call(j.capacity, k)) { S.capacity[k] = j.capacity[k]; } }
     S.defaultCap = j.defaultCap; S.outbox = j.outbox || []; S.csrf = j.csrf || S.csrf; S.me = j.me || S.me; S.signedIn = true;
+    S.inv = j.inv || []; S.holds = j.holds || [];
     S.cwOn = !!j.cwOn; S.cwWarning = j.cwWarning || ''; S.warning = j.warning || '';
   }
   function load(quiet) {
@@ -86,7 +98,7 @@
   /** POST an action; resolves {ok, error}. On success the returned state replaces ours. */
   function post(body) {
     return call('POST', body).then(function (r) {
-      if (r.status === 200) { take(r.json); return { ok: true }; }
+      if (r.status === 200) { take(r.json); return { ok: true, json: r.json }; }
       if (r.status === 401) { S.signedIn = false; S.modal = null; render(); return { ok: false, error: 'Your session ended. Please sign in again.' }; }
       return { ok: false, error: (r.json && r.json.error) || 'Something went wrong. Please try again.' };
     }).catch(function () { return { ok: false, error: 'Could not reach the server. Nothing was changed.' }; });
@@ -117,6 +129,24 @@
     S.capacity[wd(4)] = 1;
     S.capacity[wd(6)] = 0;
     S.capacity[wd(7)] = 3;
+    seedInv();
+  }
+  function seedInv() {
+    S.inv = (window.TE_SAMPLE_INVENTORY || []).map(function (p) {
+      return { id: p.id, mfg: p.mfg, name: p.name, category: p.category, description: p.description || '', price: p.price, qty: p.qty + 2,
+        images: (p.images || []).slice(0, MAX_PHOTOS).map(function (u) { return { id: null, url: u }; }), listed: true };
+    });
+    var hn = 0, now = Date.now();
+    function H(o) { var it = S.inv[o.n]; o.id = 'H' + (++hn); o.itemId = it.id; o.itemName = it.name; o.itemMfg = it.mfg; o.created = o.expires - HOLD_HOURS * 3600e3; return o; }
+    if (S.inv.length > 3) {
+      S.holds = [
+        H({ n: 0, qty: 1, firstName: 'Carol', lastName: 'Hudgins', email: 'carol.h@example.com', phone: '(804) 555-0111', address: '33 Bay Rd, Warsaw, VA 22572', status: 'active', expires: now + 41 * 3600e3 }),
+        H({ n: 1, qty: 1, firstName: 'Dennis', lastName: 'Pryor', email: 'dpryor@example.com', phone: '(804) 555-0182', address: '5 Lake Dr, Kilmarnock, VA 22482', status: 'active', expires: now + 5.5 * 3600e3 }),
+        H({ n: 3, qty: 2, firstName: 'Nora', lastName: 'Bell', email: 'nbell@example.com', phone: '(804) 555-0168', address: '902 Main St, Montross, VA 22520', status: 'active', expires: now + 50 * 60e3 }),
+        H({ n: 2, qty: 1, firstName: 'Walt', lastName: 'Kemp', email: 'wkemp@example.com', phone: '(804) 555-0129', address: '12 Pine St, Heathsville, VA 22473', status: 'active', expires: now - 3 * 3600e3 }),
+        H({ n: 2, qty: 1, firstName: 'Irene', lastName: 'Voss', email: 'ivoss@example.com', phone: '(804) 555-0150', address: '70 Shore Rd, Callao, VA 22435', status: 'completed', expires: now - 30 * 3600e3 })
+      ];
+    }
   }
 
   /* ---------------------------------------------------------------- seats */
@@ -147,7 +177,7 @@
   function emailFor(kind, a, ctx) {
     ctx = ctx || {};
     var first = (a.name || '').split(' ')[0] || 'there';
-    var when = dayLong(a.day) + ' at ' + hourLabel(a.hour);
+    var when = a.day ? dayLong(a.day) + ' at ' + hourLabel(a.hour) : '';
     var sig = '\n\nCodeBlue Tech Express\n' + STORE.addr + '\n' + STORE.phone + '\nTechnology is what we do, people are why we do it.';
     if (kind === 'confirm') {
       return { subject: 'Confirmed: your visit on ' + dayShort(a.day) + ' at ' + hourLabel(a.hour),
@@ -165,6 +195,10 @@
         body: 'Hi ' + first + ',\n\nThank you for reaching out. Unfortunately we are not able to schedule the visit you asked for on ' + when + '.\n\n' + (ctx.reason || DENY_REASONS[1]) +
           '\n\nWe would still like to help. Please call us at ' + STORE.phone + ' or reply to this email and we will work out the best next step.' + sig };
     }
+    if (kind === 'release') {
+      return { subject: 'Your hold at CodeBlue Tech Express was released',
+        body: 'Hi ' + first + ',\n\nWe released your pickup hold on ' + (a.itemName || 'your item') + '. It is back on the shelf.\n\nIf you still want it, you can place a new hold on our website or call us at ' + STORE.phone + '.' + sig };
+    }
     return { subject: 'A quick question about your visit on ' + dayShort(a.day),
       body: 'Hi ' + first + ',\n\nThanks for requesting a visit on ' + when + '. Before we confirm it, we have a quick question:\n\n' + (ctx.question || '') +
         '\n\nYou can reply to this email or call us at ' + STORE.phone + '. Your time is being held for you in the meantime.' + sig };
@@ -175,6 +209,7 @@
   }
 
   /* ---------------------------------------------------------------- actions */
+  function holdById(id) { return S.holds.filter(function (x) { return x.id === id; })[0]; }
   function find(id) { return S.appts.filter(function (a) { return a.id === id; })[0]; }
   function toast(msg) { S.toast = msg; render(); clearTimeout(toast.t); toast.t = setTimeout(function () { S.toast = ''; render(); }, 4200); }
   function done(a, msg) { S.modal = null; S.flash = a.id; toast(msg); setTimeout(function () { S.flash = null; }, 1800); }
@@ -309,9 +344,49 @@
     return '<div class="m-intro"><h2>Capacity</h2><p>How many technicians can take appointments each day. Zero closes the day.</p></div>' + top + weeks;
   }
 
+  function thumb(i) {
+    var im = i.images && i.images[0];
+    return '<span class="inv-thumb">' + (im ? '<img src="' + esc(im.url) + '" alt="">' : ic('box')) + '</span>';
+  }
+  function vInventory() {
+    var q = S.invQ.trim().toLowerCase();
+    var items = S.inv.filter(function (i) { return !q || (i.name + ' ' + i.mfg + ' ' + i.category).toLowerCase().indexOf(q) >= 0; });
+    var rows = items.map(function (i) {
+      var held = heldQty(i.id), avail = Math.max(0, i.qty - held);
+      return '<div class="inv-row' + (i.listed ? '' : ' unlisted') + '">' + thumb(i) +
+        '<div class="inv-main"><b>' + esc(i.name) + '</b><small>Part ' + esc(i.mfg) + ' &middot; ' + esc(i.category) + ' &middot; ' + i.images.length + (i.images.length === 1 ? ' photo' : ' photos') + '</small></div>' +
+        '<div class="inv-num"><small>Price</small>' + money.format(i.price) + '</div>' +
+        '<div class="inv-num"><small>On hand</small>' + i.qty + '</div>' +
+        '<div class="inv-num"><small>On hold</small>' + held + '</div>' +
+        '<div class="inv-num' + (avail === 0 ? ' zero' : '') + '"><small>Available</small>' + avail + '</div>' +
+        '<div class="inv-end">' + (i.listed ? '<span class="chip chip-confirmed">On website</span>' : '<span class="chip chip-completed">Hidden</span>') +
+        '<button class="btn btn-ghost btn-sm" data-act="edititem" data-id="' + i.id + '">Edit</button></div></div>';
+    }).join('');
+    var hv = S.holdView;
+    var holds = S.holds.filter(function (h) { var st = holdState(h); return hv === 'active' ? st === 'active' : st !== 'active'; })
+      .sort(function (a, b) { return hv === 'active' ? a.expires - b.expires : b.expires - a.expires; });
+    var hcards = holds.map(function (h) {
+      var st = holdState(h), soon = st === 'active' && h.expires - Date.now() < 6 * 3600e3;
+      var chipc = st === 'active' ? (soon ? 'chip-pending' : 'chip-confirmed') : st === 'completed' ? 'chip-completed' : 'chip-denied';
+      var label = st === 'active' ? 'Held, ' + left(h.expires) : st === 'completed' ? 'Picked up' : st === 'released' ? 'Released' : 'Hold expired';
+      return '<article class="req hold"><div class="req-body"><div class="req-chips"><span class="chip ' + chipc + '">' + label + '</span><span class="chip chip-moved">Qty ' + h.qty + '</span></div>' +
+        '<h3>' + esc(h.itemName) + '</h3><small class="seatnote">Part ' + esc(h.itemMfg) + (st === 'active' ? ' &middot; until ' + when(h.expires) : '') + '</small>' +
+        '<ul class="req-contact"><li>' + ic('people') + '<span>' + esc(h.firstName + ' ' + h.lastName) + '</span></li><li>' + ic('call') + '<a href="tel:' + esc(h.phone.replace(/\D/g, '')) + '">' + esc(h.phone) + '</a></li>' +
+        '<li>' + ic('mail') + '<a href="mailto:' + esc(h.email) + '">' + esc(h.email) + '</a></li><li>' + ic('pin') + '<span>' + esc(h.address) + '</span></li></ul></div>' +
+        (st === 'active' ? '<div class="req-actions"><button class="btn btn-primary btn-sm" data-act="pickup" data-id="' + h.id + '">' + ic('check') + ' Picked up</button><button class="btn btn-ghost btn-sm" data-act="release" data-id="' + h.id + '">Release hold</button></div>' : '') + '</article>';
+    }).join('');
+    return '<div class="m-intro"><h2>Inventory</h2><p>' + S.inv.length + (S.inv.length === 1 ? ' item' : ' items') + '. Anything marked On website shows on the public store page.</p></div>' +
+      '<div class="toolbar"><div class="grow"><label for="inv-q" class="visually-hidden">Search inventory</label><input type="search" id="inv-q" data-bind="invQ" placeholder="Search name, part number or category" value="' + esc(S.invQ) + '"></div>' +
+      '<button class="btn btn-primary" data-act="newitem">' + ic('plus') + ' Add item</button></div>' +
+      '<div class="inv-list">' + (rows || '<div class="empty-state"><h3>No items yet</h3><p>Add your first item to put it on the website.</p></div>') + '</div>' +
+      '<div class="m-intro" style="margin-top:36px"><h2>Pickup holds</h2><div class="toolbar" style="margin:0"><label for="hv">Show</label><select id="hv" data-bind="holdView"><option value="active"' + (hv === 'active' ? ' selected' : '') + '>Active holds</option><option value="history"' + (hv === 'history' ? ' selected' : '') + '>History</option></select></div></div>' +
+      '<p class="m-sub">Customers hold items for ' + HOLD_HOURS + ' hours. Picked up removes the item from stock. Release or expiry puts it back on the website.</p>' +
+      '<div class="reqs">' + (hcards || '<div class="empty-state"><h3>' + (hv === 'active' ? 'No active holds' : 'No history yet') + '</h3></div>') + '</div>';
+  }
+
   function vMail() {
     if (!S.outbox.length) { return '<div class="m-intro"><h2>Sent emails</h2></div><div class="empty-state"><h3>Nothing sent yet</h3><p>Confirm, reschedule, deny or ask a question and the email shows up here.</p></div>'; }
-    var label = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question' };
+    var label = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question', release: 'Hold released' };
     return '<div class="m-intro"><h2>Sent emails</h2><p>' + (DEMO ? 'Demo mode: these were not actually delivered.' : 'Copies of what customers received.') + '</p></div><div class="mails">' +
       S.outbox.map(function (m) {
         return '<details class="mail"><summary><span class="chip ' + (m.kind === 'deny' ? 'chip-denied' : m.kind === 'confirm' ? 'chip-confirmed' : 'chip-asked') + '">' + label[m.kind] + '</span><span class="subj">' + esc(m.subject) + '</span><span class="to">to ' + esc(m.name) + ' (' + esc(m.to) + ')</span></summary><pre>' + esc(m.body) + '</pre></details>';
@@ -330,7 +405,33 @@
   }
   function vModal() {
     var M = S.modal; if (!M) { return ''; }
-    var a = M.id ? find(M.id) : null;
+    var a = M.id && M.kind !== 'item' && M.kind !== 'release' ? find(M.id) : null;
+    if (M.kind === 'item') {
+      var d = M.draft, imgs = d.images, isNew = !M.id, err = M.err || '';
+      var photos = imgs.map(function (u, i) {
+        return '<div class="ph"><img src="' + esc(u.url) + '" alt="Photo ' + (i + 1) + '">' + (i === 0 ? '<span class="chip chip-confirmed">Main</span>' : '<button type="button" class="btn btn-ghost" data-act="mainphoto" data-i="' + i + '">Make main</button>') +
+          '<button type="button" class="btn btn-danger" data-act="rmphoto" data-i="' + i + '" aria-label="Remove photo ' + (i + 1) + '">Remove</button></div>';
+      }).join('');
+      var catOpts = CATS.map(function (c) { return '<option' + (d.category === c ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('');
+      return '<div class="backdrop" data-act="backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1" id="modal"><h2 id="m-title">' + (isNew ? 'Add an item' : 'Edit item') + '</h2>' +
+        '<p class="modal-sub">This is what customers see on the store page.</p><form class="form" id="item-form" novalidate>' +
+        '<div class="field"><label for="d-name">Item name</label><input id="d-name" data-draft="name" type="text" value="' + esc(d.name) + '" placeholder="HP 15.6 in Laptop, Ryzen 5, 16 GB"></div>' +
+        '<div class="mrow"><div class="field"><label for="d-mfg">MFG part number</label><input id="d-mfg" data-draft="mfg" type="text" value="' + esc(d.mfg) + '"></div>' +
+        '<div class="field"><label for="d-cat">Category</label><select id="d-cat" data-draft="category">' + catOpts + '</select></div></div>' +
+        '<div class="field"><label for="d-desc">Description</label><textarea id="d-desc" data-draft="description" style="min-height:110px">' + esc(d.description) + '</textarea></div>' +
+        '<div class="mrow"><div class="field"><label for="d-price">Price (USD)</label><input id="d-price" data-draft="price" type="number" min="0" step="0.01" inputmode="decimal" value="' + esc(d.price) + '"></div>' +
+        '<div class="field"><label for="d-qty">Quantity on hand</label><input id="d-qty" data-draft="qty" type="number" min="0" step="1" inputmode="numeric" value="' + esc(d.qty) + '"></div></div>' +
+        '<div class="field"><label>Photos <span class="opt">(up to ' + MAX_PHOTOS + ', the first is the main photo)</span></label><div class="photos">' + photos +
+        (imgs.length < MAX_PHOTOS ? '<label class="ph add" for="d-files">' + ic('plus') + '<span>Add photos</span><input id="d-files" type="file" accept="image/*" multiple class="visually-hidden"></label>' : '') + '</div></div>' +
+        '<label class="check"><input type="checkbox" data-draft="listed"' + (d.listed ? ' checked' : '') + '> Show on the website</label>' +
+        '<p class="modal-err" role="alert">' + esc(err) + '</p><div class="modal-actions">' +
+        (!isNew ? '<button type="button" class="btn btn-danger" data-act="rmitem" style="margin-right:auto">' + (M.confirmRm ? 'Click again to remove' : 'Remove item') + '</button>' : '') +
+        '<button type="button" class="btn btn-ghost" data-act="close">Cancel</button><button type="submit" class="btn btn-primary"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Saving...' : isNew ? 'Add item' : 'Save changes') + '</button></div></form></div></div>';
+    }
+    if (M.kind === 'release') {
+      var hh = holdById(M.id);
+      return mailForm('release', { name: hh.firstName + ' ' + hh.lastName, email: hh.email, itemName: hh.itemName }, {}, '', 'Release this hold', 'The item goes back on the website. The customer gets this email.', 'Release and send');
+    }
     if (M.kind === 'confirm') { return mailForm('confirm', a, {}, '', 'Confirm ' + esc(a.name.split(' ')[0]) + '\'s visit', dayLong(a.day) + ' at ' + hourLabel(a.hour) + '. This sends the confirmation email.', 'Confirm and send'); }
     if (M.kind === 'deny') {
       var cancel = a.status === 'confirmed';
@@ -379,8 +480,9 @@
   }
   function vApp() {
     var needs = S.appts.filter(function (a) { return a.status === 'pending' || a.status === 'asked'; }).length;
-    var tabs = [['requests', 'Requests', needs], ['schedule', 'Schedule', 0], ['capacity', 'Capacity', 0], ['mail', 'Sent emails', 0]];
-    var main = S.tab === 'requests' ? vRequests() : S.tab === 'schedule' ? vSchedule() : S.tab === 'capacity' ? vCapacity() : vMail();
+    var nHolds = S.holds.filter(function (h) { return holdState(h) === 'active'; }).length;
+    var tabs = [['requests', 'Requests', needs], ['schedule', 'Schedule', 0], ['capacity', 'Capacity', 0], ['inventory', 'Inventory', nHolds], ['mail', 'Sent emails', 0]];
+    var main = S.tab === 'requests' ? vRequests() : S.tab === 'schedule' ? vSchedule() : S.tab === 'capacity' ? vCapacity() : S.tab === 'inventory' ? vInventory() : vMail();
     return '<header class="site-header"><div class="container"><a class="brand" href="./" aria-label="Schedule Manager"><img class="brand-logo logo-on-light" src="' + BASE + 'assets/img/logo-full.png" alt="CodeBlue Technology Express" width="137" height="50"><img class="brand-logo logo-on-dark" src="' + BASE + 'assets/img/logo-white.png" alt="" width="137" height="50" aria-hidden="true"></a>' +
       '<div class="bar-right"><span class="bar-title">Schedule Manager</span><span class="pill">' + (DEMO ? 'DEMO' : 'LIVE') + '</span><button class="btn btn-ghost btn-sm" data-act="signout">Sign out</button></div></div></header>' +
       (DEMO ? '<div class="demo-bar"><div class="container">' + ic('info') + '<span>Demo mode. Sample requests, nothing is saved and no email is really sent.</span></div></div>' : '') +
@@ -390,9 +492,10 @@
       }).join('') + '</div></div></div><main class="m-main" id="main"><div class="container">' + main + '</div></main>';
   }
   function render() {
-    var root = $('#root'), ae = document.activeElement, id = ae && ae.id, sx = window.scrollX, sy = window.scrollY;
+    var root = $('#root'), ae = document.activeElement, id = ae && ae.id, sx = window.scrollX, sy = window.scrollY, bd = $('.backdrop'), bst = bd ? bd.scrollTop : 0;
     root.innerHTML = (S.signedIn ? vApp() : vGate()) + vModal() + (S.toast ? '<div class="toast" role="status">' + esc(S.toast) + '</div>' : '');
     window.scrollTo(sx, sy);
+    var nb = $('.backdrop'); if (nb && bst) { nb.scrollTop = bst; }
     if (S.modal) { var m = $('#modal'); if (m && !(ae && m.contains(ae))) { var f = $('#m-q') || $('#m-subj') || m; if (!root.dataset.focused || root.dataset.focused !== S.modal.kind + S.modal.id) { f.focus(); root.dataset.focused = S.modal.kind + S.modal.id; } } }
     else { root.dataset.focused = ''; if (id) { var again = document.getElementById(id); if (again) { again.focus(); } } }
   }
@@ -422,6 +525,25 @@
       return;
     }
     if (act === 'open') { S.tab = 'requests'; S.filter = 'all'; S.flash = id; render(); var el = document.getElementById(id); if (el) { el.scrollIntoView({ block: 'center' }); } setTimeout(function () { S.flash = null; render(); }, 1800); return; }
+    if (act === 'newitem') { S.modal = { kind: 'item', id: null, draft: { name: '', mfg: '', category: 'Laptops', description: '', price: '', qty: '1', images: [], listed: true } }; render(); return; }
+    if (act === 'edititem') { var it = itemById(id); S.modal = { kind: 'item', id: id, draft: { name: it.name, mfg: it.mfg, category: it.category, description: it.description, price: String(it.price), qty: String(it.qty), images: it.images.map(function (x) { return { id: x.id, url: x.url }; }), listed: it.listed } }; render(); return; }
+    if (act === 'rmphoto') { S.modal.draft.images.splice(+t.getAttribute('data-i'), 1); render(); return; }
+    if (act === 'mainphoto') { var im = S.modal.draft.images.splice(+t.getAttribute('data-i'), 1)[0]; S.modal.draft.images.unshift(im); render(); return; }
+    if (act === 'rmitem') {
+      var cur = itemById(S.modal.id);
+      if (heldQty(cur.id)) { S.modal.err = 'This item has active holds. Release or finish them first.'; render(); return; }
+      if (!S.modal.confirmRm) { S.modal.confirmRm = true; render(); return; }
+      if (DEMO) { S.inv = S.inv.filter(function (x) { return x.id !== cur.id; }); S.modal = null; toast('Removed ' + cur.name + '.'); return; }
+      post({ action: 'removeitem', id: cur.id }).then(function (r) { if (r.ok) { S.modal = null; toast('Removed ' + cur.name + '.'); } else { S.modal.err = r.error; S.modal.confirmRm = false; render(); } });
+      return;
+    }
+    if (act === 'pickup') {
+      var h = holdById(id), it3 = itemById(h.itemId);
+      if (DEMO) { h.status = 'completed'; if (it3) { it3.qty = Math.max(0, it3.qty - h.qty); } toast('Marked picked up. Stock updated.'); return; }
+      post({ action: 'pickup', id: id }).then(function (r) { if (r.ok) { toast('Marked picked up. Stock updated.'); } else { toast(r.error); load(true); } });
+      return;
+    }
+    if (act === 'release') { openModal('release', id); return; }
     if (act === 'confirm' || act === 'deny' || act === 'ask' || act === 'reschedule' || act === 'finish') { openModal(act, id); return; }
     if (act === 'close') { S.modal = null; render(); return; }
     if (act === 'pickday') { S.modal.day = t.getAttribute('data-day'); S.modal.hour = null; render(); return; }
@@ -434,19 +556,99 @@
       return;
     }
   });
+  function shrink(file, done) {
+    var r = new FileReader();
+    r.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var max = 1000, sc = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement('canvas');
+        c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        var q = 0.82, u = c.toDataURL('image/jpeg', q);
+        while (u.length * 0.75 > 430000 && q > 0.4) { q -= 0.1; u = c.toDataURL('image/jpeg', q); }
+        done(u);
+      };
+      img.onerror = function () { done(null); };
+      img.src = r.result;
+    };
+    r.onerror = function () { done(null); };
+    r.readAsDataURL(file);
+  }
+  /** Live save: item first, then photo removals, additions and ordering, one request at a time. */
+  function saveItemLive(M, rec) {
+    var d = M.draft, orig = M.id ? itemById(M.id).images.map(function (x) { return x.id; }) : [], iid;
+    S.busy = true; render();
+    var fail = function (msg) { S.busy = false; M.err = msg; render(); load(true); return Promise.reject(); };
+    var step = function (body) { return post(body).then(function (r) { if (!r.ok) { return fail(r.error); } return r; }); };
+    var body = { action: 'saveitem', name: rec.name, mfg: rec.mfg, category: rec.category, description: rec.description, price: rec.price, qty: rec.qty, listed: rec.listed };
+    if (M.id) { body.id = M.id; }
+    step(body).then(function (r) {
+      iid = r.json.savedId;
+      var keep = d.images.filter(function (x) { return x.id; }).map(function (x) { return x.id; });
+      var chain = Promise.resolve();
+      orig.filter(function (x) { return keep.indexOf(x) < 0; }).forEach(function (x) { chain = chain.then(function () { return step({ action: 'delphoto', id: x }); }); });
+      d.images.filter(function (x) { return !x.id; }).forEach(function (x) { chain = chain.then(function () { return step({ action: 'addphoto', itemId: iid, data: x.url }); }); });
+      return chain;
+    }).then(function () {
+      var now = itemById(iid), have = now ? now.images.map(function (x) { return x.id; }) : [], keep2 = d.images.filter(function (x) { return x.id; }).map(function (x) { return x.id; });
+      var fresh = have.filter(function (x) { return keep2.indexOf(x) < 0; }), want = d.images.map(function (x) { return x.id || fresh.shift(); });
+      var chain = Promise.resolve();
+      if (want.join() !== have.join()) { for (var k = want.length - 1; k >= 0; k--) { (function (pid) { chain = chain.then(function () { return step({ action: 'mainphoto', id: pid }); }); })(want[k]); } }
+      return chain;
+    }).then(function () { S.busy = false; S.modal = null; toast('Saved ' + rec.name + '.'); }).catch(function () {});
+  }
   document.addEventListener('change', function (e) {
     var t = e.target;
+    if (t.id === 'd-files') {
+      var room = MAX_PHOTOS - S.modal.draft.images.length, files = Array.prototype.slice.call(t.files, 0, room), pending = files.length;
+      if (!pending) { return; }
+      files.forEach(function (f) { shrink(f, function (u) { if (u) { S.modal.draft.images.push({ id: null, url: u }); } if (--pending === 0) { render(); } }); });
+      return;
+    }
+    if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
     if (t.getAttribute('data-bind')) { S[t.getAttribute('data-bind')] = t.value; render(); return; }
     if (t.getAttribute('data-week') != null) { if (t.value === '') { return; } var wkDays = WEEKS[+t.getAttribute('data-week')].filter(function (k) { return k >= TODAY_K; }); wkDays.forEach(function (k) { S.capacity[k] = +t.value; }); render(); if (wkDays.length) { saveCap(wkDays, +t.value); } return; }
     if (t.getAttribute('data-modal') === 'reason') { S.modal.reason = +t.value; render(); }
   });
   document.addEventListener('input', function (e) {
     var t = e.target;
+    if (t.getAttribute('data-bind') === 'invQ') { S.invQ = t.value; render(); var q = $('#inv-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
+    if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
     if (t.getAttribute('data-modal') === 'question') {
       S.modal.question = t.value; var a = find(S.modal.id), m = emailFor('ask', a, { question: t.value }); $('#m-body').value = m.body;
     }
   });
   document.addEventListener('submit', function (e) {
+    if (e.target.id === 'item-form') {
+      e.preventDefault();
+      var M2 = S.modal, d = M2.draft, price = parseFloat(d.price), qty = parseInt(d.qty, 10), er = '';
+      if (S.busy) { return; }
+      if (!d.name.trim()) { er = 'Please enter an item name.'; }
+      else if (!d.mfg.trim()) { er = 'Please enter the MFG part number.'; }
+      else if (isNaN(price) || price < 0) { er = 'Please enter a price.'; }
+      else if (isNaN(qty) || qty < 0 || String(qty) !== String(d.qty).trim()) { er = 'Quantity must be a whole number, zero or more.'; }
+      else if (M2.id && qty < heldQty(M2.id)) { er = 'Quantity cannot be lower than the ' + heldQty(M2.id) + ' currently on hold.'; }
+      if (er) { M2.err = er; render(); return; }
+      var rec = { name: d.name.trim(), mfg: d.mfg.trim(), category: d.category, description: d.description.trim(), price: Math.round(price * 100) / 100, qty: qty, images: d.images.slice(0, MAX_PHOTOS), listed: !!d.listed };
+      if (!DEMO) { saveItemLive(M2, rec); return; }
+      if (M2.id) { var cur2 = itemById(M2.id); Object.keys(rec).forEach(function (k) { cur2[k] = rec[k]; }); toast('Saved ' + rec.name + '.'); }
+      else { rec.id = 'I' + Date.now(); S.inv.unshift(rec); toast('Added ' + rec.name + '.'); }
+      S.modal = null; render(); return;
+    }
+    if (e.target.id === 'm-form' && S.modal.kind === 'release') {
+      e.preventDefault();
+      var hh = holdById(S.modal.id), su = $('#m-subj').value.trim(), bo = $('#m-body').value.trim(), er2 = $('#m-err');
+      if (!su || !bo) { er2.textContent = 'Subject and message cannot be empty.'; return; }
+      if (DEMO) { hh.status = 'released'; sendMail('release', { name: hh.firstName + ' ' + hh.lastName, email: hh.email }, su, bo); S.modal = null; toast('Hold released. Email sent to ' + hh.email + '.'); return; }
+      if (S.busy) { return; }
+      S.busy = true; er2.textContent = 'Sending...';
+      post({ action: 'release', id: hh.id, subject: su, body: bo }).then(function (r) {
+        S.busy = false;
+        if (r.ok) { S.modal = null; toast('Hold released. Email sent to ' + hh.email + '.'); }
+        else if (S.signedIn) { er2.textContent = r.error; if (/no longer/i.test(r.error)) { load(true); } }
+      });
+      return;
+    }
     if (e.target.id !== 'm-form') { return; }
     e.preventDefault();
     var M = S.modal, a = find(M.id), subj = $('#m-subj').value.trim(), body = $('#m-body').value.trim(), err = $('#m-err');

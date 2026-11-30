@@ -78,6 +78,26 @@ Set `config.php` permissions to 600.
 | "Microsoft 365 refused the email (403)" | Admin consent not granted, or the access policy excludes the sender mailbox |
 | "Microsoft sign-in for mail failed" | Wrong or expired client secret |
 
+## Inventory and pickup holds
+
+The same service also runs the store inventory (Inventory tab in `/manage/`):
+
+- Staff add items (name, MFG part number, category, description, price, quantity, up to 5
+  photos) and choose whether each shows on the website. Nothing to configure beyond the
+  steps above; the tables are created automatically in the same database.
+- Photos are shrunk in the browser (about 1000 px) and stored in the database, so the
+  nightly backup of `schedule.sqlite` covers them. They are served from `/api/photo.php`.
+  Photos of items hidden from the website are only visible to signed-in staff.
+- The public store page reads `/api/inventory.php`. Its quantity is on hand minus active
+  holds, so a held item is not offered twice.
+- A customer places a hold with first and last name, email, phone and address
+  (`/api/hold.php`). It lasts 48 hours, up to 3 of one item, and up to 2 active holds per
+  email address. They get a confirmation email and `notify_to` gets a notice, both through
+  Microsoft 365. Staff mark a hold **Picked up** (stock goes down) or **Release** (customer
+  is emailed, stock goes back on the website). An expired hold stops counting by itself.
+- Optional limits in `config.php`: `hold_limit_per_visitor` (default 5 per hour) and
+  `hold_limit_total` (default 60 per hour).
+
 ## Tests
 
 `python3 tests/run_tests.py` starts the API with a mock Microsoft server and checks

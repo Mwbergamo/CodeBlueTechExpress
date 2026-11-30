@@ -17,6 +17,12 @@ const TE_DEFAULT_CAP = 2;
 const TE_WEEKS_AHEAD = 8;
 const TE_ACTIVE     = ['pending', 'asked', 'confirmed'];
 
+const TE_HOLD_HOURS     = 48;                 // how long a pickup hold lasts
+const TE_MAX_PHOTOS     = 5;                  // photos per inventory item
+const TE_PHOTO_MAX      = 450000;             // bytes per photo after the browser shrinks it
+const TE_MAX_HOLD_QTY   = 3;                  // most of one item a customer can hold at once
+const TE_MAX_HOLDS_EMAIL = 2;                 // active holds per email address
+
 function te_private_dir(): ?string
 {
     $env = getenv('TE_PRIVATE_DIR');
@@ -64,10 +70,10 @@ function te_fail(int $code, string $msg): void
     te_json(['ok' => false, 'error' => $msg], $code);
 }
 
-function te_body(): array
+function te_body(int $max = 65536): array
 {
     $raw = file_get_contents('php://input');
-    if ($raw === false || strlen($raw) > 65536) { te_fail(413, 'Request too large.'); }
+    if ($raw === false || strlen($raw) > $max) { te_fail(413, 'Request too large.'); }
     $d = json_decode($raw, true);
     if (!is_array($d)) { te_fail(400, 'Send JSON.'); }
     return $d;
@@ -160,6 +166,28 @@ CREATE TABLE IF NOT EXISTS capacity (day TEXT PRIMARY KEY, cap INTEGER NOT NULL)
 CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ratelimit (ip TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_rl ON ratelimit(ip, at);
+CREATE TABLE IF NOT EXISTS ratelimit_hold (ip TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_rlh ON ratelimit_hold(ip, at);
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  mfg TEXT NOT NULL, name TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
+  description TEXT NOT NULL DEFAULT '', price_cents INTEGER NOT NULL, qty INTEGER NOT NULL,
+  listed INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, updated INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS item_photos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  pos INTEGER NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_photo_item ON item_photos(item_id, pos);
+CREATE TABLE IF NOT EXISTS holds (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL, item_name TEXT NOT NULL, item_mfg TEXT NOT NULL, qty INTEGER NOT NULL,
+  first_name TEXT NOT NULL, last_name TEXT NOT NULL, email TEXT NOT NULL, phone TEXT NOT NULL, address TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  created INTEGER NOT NULL, expires INTEGER NOT NULL, closed INTEGER
+);
+CREATE INDEX IF NOT EXISTS ix_hold_item ON holds(item_id, status, expires);
 SQL);
     // Columns added after the first release (safe to run on every request).
     $have = array_column($db->query('PRAGMA table_info(appointments)')->fetchAll(), 'name');
@@ -257,4 +285,40 @@ function te_clean(string $s, int $max): string
     $s = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $s) ?? '';
     $s = trim($s);
     return function_exists('mb_substr') ? mb_substr($s, 0, $max) : substr($s, 0, $max);
+}
+
+
+/* ------------------------------------------------------------- inventory */
+/** Units of an item that are promised to customers right now (active, not yet expired). */
+function te_held(PDO $db, int $itemId): int
+{
+    $s = $db->prepare("SELECT COALESCE(SUM(qty), 0) FROM holds WHERE item_id=? AND status='active' AND expires > ?");
+    $s->execute([$itemId, te_now_ms()]);
+    return (int) $s->fetchColumn();
+}
+
+/** Photos in display order: [{id, url}]. The first one is the main photo. */
+function te_item_photos(PDO $db, int $itemId): array
+{
+    $s = $db->prepare('SELECT id FROM item_photos WHERE item_id=? ORDER BY pos, id');
+    $s->execute([$itemId]);
+    return array_map(fn($r) => ['id' => (int) $r['id'], 'url' => '/api/photo.php?id=' . (int) $r['id']], $s->fetchAll());
+}
+
+/** Validates a browser-shrunk photo sent as a data URL. Returns [mime, bytes] or ends the request. */
+function te_decode_photo(string $data): array
+{
+    if (!preg_match('#^data:(image/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=\s]+)$#', $data, $m)) { te_fail(400, 'That file is not a photo we can use. Use a JPG, PNG or WebP picture.'); }
+    $bytes = base64_decode(preg_replace('/\s+/', '', $m[2]), true);
+    if ($bytes === false || $bytes === '') { te_fail(400, 'That photo could not be read.'); }
+    if (strlen($bytes) > TE_PHOTO_MAX) { te_fail(413, 'That photo is too large. Try a smaller picture.'); }
+    $info = @getimagesizefromstring($bytes);
+    $ok = ['image/jpeg' => IMAGETYPE_JPEG, 'image/png' => IMAGETYPE_PNG, 'image/webp' => IMAGETYPE_WEBP];
+    if (!$info || ($info[2] ?? 0) !== $ok[$m[1]] || $info[0] > 4000 || $info[1] > 4000) { te_fail(400, 'That photo could not be read.'); }
+    return [$m[1], $bytes];
+}
+
+function te_hold_when(int $ms): string
+{
+    return (new DateTimeImmutable('@' . intdiv($ms, 1000)))->setTimezone(new DateTimeZone('America/New_York'))->format('l, F j \\a\\t g:i A');
 }

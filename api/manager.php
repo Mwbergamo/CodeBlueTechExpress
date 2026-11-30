@@ -8,6 +8,7 @@ require __DIR__ . '/lib/connectwise.php';
  * Staff API for the Schedule Manager (Microsoft 365 sign-in required).
  *   GET  ?action=state  -> everything the console shows, plus a CSRF token
  *   POST {action:...}   -> confirm | reschedule | deny | ask | finish | capacity | defaultcap | signout
+ *                          saveitem | removeitem | addphoto | delphoto | mainphoto | pickup | release (inventory and pickup holds)
  * Customer emails are written by the technician in the console, but the
  * recipient is ALWAYS the address on the request, never taken from the browser.
  */
@@ -44,8 +45,24 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
         $out[] = ['id' => 'M' . $r['id'], 'kind' => $r['kind'], 'to' => $r['to_addr'], 'name' => $r['name'],
                   'subject' => $r['subject'], 'body' => $r['body'], 'at' => (int) $r['at']];
     }
+    $inv = [];
+    foreach ($db->query('SELECT * FROM items ORDER BY id DESC') as $r) {
+        $iid = (int) $r['id'];
+        $inv[] = ['id' => 'I' . $iid, 'mfg' => $r['mfg'], 'name' => $r['name'], 'category' => $r['category'],
+                  'description' => $r['description'], 'price' => $r['price_cents'] / 100, 'qty' => (int) $r['qty'],
+                  'listed' => (bool) $r['listed'], 'images' => te_item_photos($db, $iid)];
+    }
+    $holds = [];
+    $hs = $db->prepare("SELECT * FROM holds WHERE status='active' OR created > ? ORDER BY id DESC LIMIT 300");
+    $hs->execute([te_now_ms() - 90 * 86400000]);
+    foreach ($hs as $r) {
+        $holds[] = ['id' => 'H' . $r['id'], 'itemId' => 'I' . $r['item_id'], 'itemName' => $r['item_name'], 'itemMfg' => $r['item_mfg'],
+                    'qty' => (int) $r['qty'], 'firstName' => $r['first_name'], 'lastName' => $r['last_name'], 'email' => $r['email'],
+                    'phone' => $r['phone'], 'address' => $r['address'], 'status' => $r['status'],
+                    'created' => (int) $r['created'], 'expires' => (int) $r['expires']];
+    }
     te_session();
-    return ['ok' => true, 'me' => ['name' => $user['name'], 'email' => $user['email']], 'csrf' => $_SESSION['csrf'] ?? '',
+    return ['ok' => true, 'inv' => $inv, 'holds' => $holds, 'me' => ['name' => $user['name'], 'email' => $user['email']], 'csrf' => $_SESSION['csrf'] ?? '',
             'appts' => array_values($appts), 'capacity' => (object) $cap, 'defaultCap' => te_default_cap($db), 'outbox' => $out,
             'cwOn' => te_cw_enabled(), 'cwWarning' => te_setting($db, 'cw_warning') ?: null, 'warning' => $warning];
 }
@@ -115,7 +132,7 @@ if ($method === 'GET') {
 if ($method !== 'POST') { te_fail(405, 'GET or POST only.'); }
 
 $user = te_require_staff(true);
-$in = te_body();
+$in = te_body(900000);   // photos arrive as data URLs; everything else is tiny
 $act = (string) ($in['action'] ?? '');
 $db = te_db();
 
@@ -143,6 +160,108 @@ if ($act === 'defaultcap') {
     $cap = (int) ($in['cap'] ?? -1);
     if ($cap < 0 || $cap > TE_MAX_CAP) { te_fail(400, 'Bad capacity.'); }
     $db->prepare('INSERT INTO settings (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v=excluded.v')->execute(['default_cap', (string) $cap]);
+    te_json(te_state($db, $user));
+}
+
+
+function te_item(PDO $db, $id): array
+{
+    $s = $db->prepare('SELECT * FROM items WHERE id=?');
+    $s->execute([(int) ltrim((string) $id, 'I')]);
+    $r = $s->fetch();
+    if (!$r) { te_fail(404, 'That item no longer exists.'); }
+    return $r;
+}
+
+if ($act === 'saveitem') {
+    $name = te_clean((string) ($in['name'] ?? ''), 150);
+    $mfg  = te_clean((string) ($in['mfg'] ?? ''), 80);
+    $cat  = te_clean((string) ($in['category'] ?? 'Other'), 40) ?: 'Other';
+    $desc = te_clean((string) ($in['description'] ?? ''), 2000);
+    $price = $in['price'] ?? null; $qty = $in['qty'] ?? null;
+    if ($name === '' || $mfg === '') { te_fail(400, 'Please enter the item name and the MFG part number.'); }
+    if (!is_numeric($price) || (float) $price < 0 || (float) $price > 1000000) { te_fail(400, 'Please enter a price.'); }
+    if (!is_numeric($qty) || (float) $qty != floor((float) $qty) || (float) $qty < 0 || (float) $qty > 100000) { te_fail(400, 'Quantity must be a whole number, zero or more.'); }
+    $cents = (int) round(((float) $price) * 100); $qty = (int) $qty; $listed = empty($in['listed']) ? 0 : 1;
+    $now = te_now_ms();
+    if (!empty($in['id'])) {
+        $it = te_item($db, $in['id']);
+        $db->exec('BEGIN IMMEDIATE');
+        if ($qty < te_held($db, (int) $it['id'])) { $db->exec('ROLLBACK'); te_fail(409, 'Quantity cannot be lower than the ' . te_held($db, (int) $it['id']) . ' currently on hold.'); }
+        $db->prepare('UPDATE items SET name=?, mfg=?, category=?, description=?, price_cents=?, qty=?, listed=?, updated=? WHERE id=?')
+           ->execute([$name, $mfg, $cat, $desc, $cents, $qty, $listed, $now, $it['id']]);
+        $db->exec('COMMIT');
+        $savedId = 'I' . $it['id'];
+    } else {
+        $db->prepare('INSERT INTO items (mfg,name,category,description,price_cents,qty,listed,created,updated) VALUES (?,?,?,?,?,?,?,?,?)')
+           ->execute([$mfg, $name, $cat, $desc, $cents, $qty, $listed, $now, $now]);
+        $savedId = 'I' . $db->lastInsertId();
+    }
+    $out = te_state($db, $user); $out['savedId'] = $savedId;
+    te_json($out);
+}
+if ($act === 'removeitem') {
+    $it = te_item($db, $in['id'] ?? '');
+    if (te_held($db, (int) $it['id']) > 0) { te_fail(409, 'This item has active holds. Release or finish them first.'); }
+    $db->prepare('DELETE FROM items WHERE id=?')->execute([$it['id']]);
+    te_json(te_state($db, $user));
+}
+if ($act === 'addphoto') {
+    $it = te_item($db, $in['itemId'] ?? '');
+    [$mime, $bytes] = te_decode_photo((string) ($in['data'] ?? ''));
+    $db->exec('BEGIN IMMEDIATE');
+    $n = $db->prepare('SELECT COUNT(*), COALESCE(MAX(pos), 0) FROM item_photos WHERE item_id=?');
+    $n->execute([$it['id']]);
+    [$count, $maxpos] = array_values($n->fetch());
+    if ((int) $count >= TE_MAX_PHOTOS) { $db->exec('ROLLBACK'); te_fail(409, 'An item can have up to ' . TE_MAX_PHOTOS . ' photos.'); }
+    $ins = $db->prepare('INSERT INTO item_photos (item_id, pos, mime, data, created) VALUES (?,?,?,?,?)');
+    $ins->bindValue(1, $it['id']); $ins->bindValue(2, (int) $maxpos + 1); $ins->bindValue(3, $mime);
+    $ins->bindValue(4, $bytes, PDO::PARAM_LOB); $ins->bindValue(5, te_now_ms());
+    $ins->execute();
+    $db->exec('COMMIT');
+    te_json(te_state($db, $user));
+}
+if ($act === 'delphoto' || $act === 'mainphoto') {
+    $s = $db->prepare('SELECT item_id FROM item_photos WHERE id=?');
+    $s->execute([(int) ($in['id'] ?? 0)]);
+    $iid = $s->fetchColumn();
+    if ($iid === false) { te_fail(404, 'That photo no longer exists.'); }
+    $pid = (int) $in['id'];
+    if ($act === 'delphoto') {
+        $db->prepare('DELETE FROM item_photos WHERE id=?')->execute([$pid]);
+    } else {
+        $ids = $db->prepare('SELECT id FROM item_photos WHERE item_id=? AND id<>? ORDER BY pos, id');
+        $ids->execute([$iid, $pid]);
+        $order = array_merge([$pid], array_map('intval', array_column($ids->fetchAll(), 'id')));
+        $up = $db->prepare('UPDATE item_photos SET pos=? WHERE id=?');
+        foreach ($order as $i => $id2) { $up->execute([$i + 1, $id2]); }
+    }
+    te_json(te_state($db, $user));
+}
+
+function te_hold_row(PDO $db, $id): array
+{
+    $s = $db->prepare('SELECT * FROM holds WHERE id=?');
+    $s->execute([(int) ltrim((string) $id, 'H')]);
+    $r = $s->fetch();
+    if (!$r) { te_fail(404, 'That hold no longer exists.'); }
+    return $r;
+}
+if ($act === 'pickup') {
+    $h = te_hold_row($db, $in['id'] ?? '');
+    $db->exec('BEGIN IMMEDIATE');
+    $cur = $db->prepare('SELECT status, expires FROM holds WHERE id=?'); $cur->execute([$h['id']]); $c = $cur->fetch();
+    if ($c['status'] !== 'active' || (int) $c['expires'] < te_now_ms()) { $db->exec('ROLLBACK'); te_fail(409, 'That hold is no longer active.'); }
+    $db->prepare("UPDATE holds SET status='completed', closed=? WHERE id=?")->execute([te_now_ms(), $h['id']]);
+    $db->prepare('UPDATE items SET qty = MAX(0, qty - ?), updated=? WHERE id=?')->execute([$h['qty'], te_now_ms(), $h['item_id']]);
+    $db->exec('COMMIT');
+    te_json(te_state($db, $user));
+}
+if ($act === 'release') {
+    $h = te_hold_row($db, $in['id'] ?? '');
+    if ($h['status'] !== 'active' || (int) $h['expires'] < te_now_ms()) { te_fail(409, 'That hold is no longer active.'); }
+    te_mail_or_fail($db, ['id' => null, 'email' => $h['email'], 'name' => $h['first_name'] . ' ' . $h['last_name']], 'release', $in, $user);
+    $db->prepare("UPDATE holds SET status='released', closed=? WHERE id=? AND status='active'")->execute([te_now_ms(), $h['id']]);
     te_json(te_state($db, $user));
 }
 

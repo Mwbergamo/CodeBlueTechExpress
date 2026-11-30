@@ -674,6 +674,8 @@ def build_preview():
     css = open(os.path.join(ROOT, "assets/styles.css"), encoding="utf-8").read()
     js = "\n".join(open(os.path.join(ROOT, "assets", n), encoding="utf-8").read()
                    for n in ("config.js", "inventory-sample.js", "app.js"))
+    # the review copy has no server behind it: force demo mode whatever config.js says
+    js = js.replace("window.TE_SAMPLE_INVENTORY", "window.TE_CONFIG = {};\nwindow.TE_SAMPLE_INVENTORY", 1)
     routes = [("index", "home"), ("about", "about"), ("services", "services"), ("in-store", "in-store"), ("contact", "contact")]
     sections = []
     for key, route in routes:
@@ -740,12 +742,12 @@ MANAGE_HEAD = """<!doctype html>
 def render_manage():
     h = MANAGE_HEAD % {"icons": ICON_LINKS.replace('href="assets', 'href="../assets'), "fonts": FONTS}
     return (h + '\n<body class="manage">\n' + SPRITE + '\n<div id="root"></div>\n'
-            '<script src="../assets/config.js"></script>\n<script src="../assets/manager.js"></script>\n</body>\n</html>\n').replace('../assets/img', '../assets/img')
+            '<script src="../assets/config.js"></script>\n<script src="../assets/inventory-sample.js"></script>\n<script src="../assets/manager.js"></script>\n</body>\n</html>\n').replace('../assets/img', '../assets/img')
 
 
 def build_manager_preview():
     css = open(os.path.join(ROOT, "assets/styles.css"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "assets/manager.css"), encoding="utf-8").read()
-    js = open(os.path.join(ROOT, "assets/manager.js"), encoding="utf-8").read()
+    js = open(os.path.join(ROOT, "assets/inventory-sample.js"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "assets/manager.js"), encoding="utf-8").read()
     body = SPRITE + '<div id="root"></div>'
     logos = {"assets/img/logo-full.png": data_uri("assets/img/logo-full.png"), "assets/img/logo-white.png": data_uri("assets/img/logo-white.png")}
     for k, v in logos.items():

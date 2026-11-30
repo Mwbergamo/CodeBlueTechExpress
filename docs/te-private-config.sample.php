@@ -21,6 +21,10 @@ return [
     // If you leave this out, any account in your tenant can.
     'staff_emails'  => ['you@codebluetechnology.com'],
 
+    // Optional: limits on pickup holds placed from the website, per hour.
+    // 'hold_limit_per_visitor' => 5,
+    // 'hold_limit_total'       => 60,
+
     // Hours a sign-in lasts before staff must sign in again (default 10).
     // 'session_hours' => 10,
 ];

@@ -120,21 +120,136 @@
     if (qty <= 3) { return { cls: 'stock-low', text: 'Low stock: ' + qty + ' left' }; }
     return { cls: 'stock-in', text: 'In stock: ' + qty };
   }
+  function imgsOf(p) { return (p.images && p.images.length) ? p.images : (p.image ? [p.image] : []); }
+  function itemId(p) { return String(p.id || p.sku); }
   function productCard(p) {
-    var st = stockInfo(p.qty);
-    var media = p.image
-      ? '<img src="' + esc(p.image) + '" alt="' + esc(p.name) + '" loading="lazy">'
+    var st = stockInfo(p.qty), imgs = imgsOf(p);
+    var media = imgs.length
+      ? '<img src="' + esc(imgs[0]) + '" alt="' + esc(p.name) + '" loading="lazy">'
       : icon(CAT_ICON[p.category] || 'box');
+    var extra = imgs.length > 1 ? '<span class="photo-count">' + imgs.length + ' photos</span>' : '';
     return '<article class="product' + (p.qty <= 0 ? ' is-out' : '') + '">' +
-      '<div class="product-media">' + media + '</div>' +
+      '<div class="product-media" data-view="' + esc(itemId(p)) + '">' + media + extra + '</div>' +
       '<div class="product-body">' +
       '<div class="product-brand">' + esc(p.brand || '') + '</div>' +
       '<h3 class="product-name">' + esc(p.name) + '</h3>' +
       '<p class="product-desc">' + esc(p.description || '') + '</p>' +
       '<div class="product-foot"><span class="price">' + money.format(p.price) + '</span>' +
       '<span class="stock ' + st.cls + '">' + esc(st.text) + '</span></div>' +
+      '<button type="button" class="btn btn-ghost product-btn" data-view="' + esc(itemId(p)) + '">' + (p.qty > 0 ? 'View and hold for pickup' : 'View details') + '</button>' +
       '</div></article>';
   }
+
+  /* ------------------------------------------------- item detail + 48 hour hold */
+  var HOLD_HOURS = 48;
+  var shopRender = null;
+  var lastOpener = null;
+  function fmtWhen(ts) {
+    var d = new Date(ts), h = d.getHours();
+    return ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()] + ', ' +
+      ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + d.getDate() +
+      ' at ' + (h % 12 || 12) + ':' + pad(d.getMinutes()) + ' ' + (h < 12 ? 'AM' : 'PM');
+  }
+  function closeItem() {
+    var el = $('#pm-backdrop');
+    if (el) { el.parentNode.removeChild(el); document.body.style.overflow = ''; if (lastOpener && lastOpener.focus) { lastOpener.focus(); } }
+  }
+  function openItem(id) {
+    var p = inventory.filter(function (x) { return itemId(x) === id; })[0];
+    if (!p) { return; }
+    var imgs = imgsOf(p), st = stockInfo(p.qty);
+    var el = document.createElement('div');
+    el.className = 'pm-backdrop'; el.id = 'pm-backdrop';
+    var thumbs = imgs.length > 1 ? '<div class="pm-thumbs">' + imgs.map(function (u, i) {
+      return '<button type="button" class="pm-thumb" data-i="' + i + '" aria-label="Photo ' + (i + 1) + ' of ' + imgs.length + '" aria-pressed="' + (i === 0) + '"><img src="' + esc(u) + '" alt=""></button>';
+    }).join('') + '</div>' : '';
+    el.innerHTML = '<div class="pm" role="dialog" aria-modal="true" aria-labelledby="pm-title" tabindex="-1">' +
+      '<div class="pm-grid"><div class="pm-gallery"><div class="pm-main">' +
+      (imgs.length ? '<img id="pm-img" src="' + esc(imgs[0]) + '" alt="' + esc(p.name) + '">' : icon(CAT_ICON[p.category] || 'box')) + '</div>' + thumbs + '</div>' +
+      '<div class="pm-info"><div class="product-brand">' + esc(p.brand || '') + '</div><h2 id="pm-title">' + esc(p.name) + '</h2>' +
+      (p.mfg ? '<p class="pm-mfg">Part number: ' + esc(p.mfg) + '</p>' : '') +
+      '<p class="pm-price"><span class="price">' + money.format(p.price) + '</span> <span class="stock ' + st.cls + '">' + esc(st.text) + '</span></p>' +
+      '<p>' + esc(p.description || '') + '</p><div id="pm-action"></div></div></div>' +
+      '<button type="button" class="btn btn-ghost pm-close" data-close="1">Close</button></div>';
+    document.body.appendChild(el); document.body.style.overflow = 'hidden';
+    var act = $('#pm-action', el);
+    function showOffer() {
+      if (p.qty > 0) {
+        act.innerHTML = '<button type="button" class="btn btn-primary btn-block" id="pm-hold">Hold for pickup</button>' +
+          '<p class="hint-line">Free. We keep it for you for ' + HOLD_HOURS + ' hours. You pay when you pick it up at our Warsaw store.</p>';
+        $('#pm-hold', el).addEventListener('click', showForm);
+      } else {
+        act.innerHTML = '<p class="hint-line">This one is out of stock right now. Call us at (804) 456-4500 and we will check the back room.</p>';
+      }
+    }
+    function field(id, label, type, ac, err, hint) {
+      return '<div class="field"><label for="' + id + '">' + label + '</label><input type="' + type + '" id="' + id + '" autocomplete="' + ac + '">' +
+        (hint ? '<span class="hint">' + hint + '</span>' : '') + '<span class="err">' + err + '</span></div>';
+    }
+    function showForm() {
+      var maxq = Math.min(p.qty, 3), qty = '';
+      if (maxq > 1) {
+        qty = '<div class="field"><label for="hd-qty">How many</label><select id="hd-qty">';
+        for (var i = 1; i <= maxq; i++) { qty += '<option>' + i + '</option>'; }
+        qty += '</select></div>';
+      }
+      act.innerHTML = '<form class="form" id="hd-form" novalidate><h3 class="pm-form-title">Hold this for ' + HOLD_HOURS + ' hours</h3>' +
+        '<div class="form-two">' + field('hd-first', 'First name', 'text', 'given-name', 'Required.') + field('hd-last', 'Last name', 'text', 'family-name', 'Required.') + '</div>' +
+        field('hd-email', 'Email', 'email', 'email', 'Please enter a valid email address.', 'Your confirmation goes here.') +
+        field('hd-phone', 'Phone number', 'tel', 'tel', 'Please enter a phone number with area code.') +
+        field('hd-address', 'Address', 'text', 'street-address', 'Please enter your address.', 'Street, town and ZIP.') + qty +
+        '<div class="hp" aria-hidden="true"><label for="hd-company">Company</label><input type="text" id="hd-company" tabindex="-1" autocomplete="off"></div>' +
+        '<button class="btn btn-primary btn-block" type="submit" id="hd-submit">Place my hold</button>' +
+        '<button class="btn btn-ghost btn-block" type="button" id="hd-back">Back</button>' +
+        '<p class="form-status" id="hd-status" role="status" aria-live="polite"></p></form>';
+      $('#hd-back', el).addEventListener('click', showOffer);
+      $('#hd-first', el).focus();
+      $$('.field input', el).forEach(function (inp) { inp.addEventListener('input', function () { inp.closest('.field').classList.remove('invalid'); }); });
+      $('#hd-form', el).addEventListener('submit', submit);
+    }
+    function bad(id, cond) { $('#' + id, el).closest('.field').classList.toggle('invalid', cond); return cond; }
+    function submit(e) {
+      e.preventDefault();
+      if ($('#hd-company', el).value) { return; }
+      var v = function (id) { return $('#' + id, el).value.trim(); };
+      var anyBad = [bad('hd-first', !v('hd-first')), bad('hd-last', !v('hd-last')),
+        bad('hd-email', !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v('hd-email'))),
+        bad('hd-phone', v('hd-phone').replace(/\D/g, '').length < 10), bad('hd-address', !v('hd-address'))].some(Boolean);
+      var status = $('#hd-status', el);
+      if (anyBad) { status.className = 'form-status error'; status.textContent = 'Please fix the highlighted fields.'; return; }
+      var q = $('#hd-qty', el) ? +$('#hd-qty', el).value : 1;
+      var payload = { itemId: itemId(p), mfg: p.mfg || '', qty: q, firstName: v('hd-first'), lastName: v('hd-last'), email: v('hd-email'), phone: v('hd-phone'), address: v('hd-address') };
+      var btn = $('#hd-submit', el); btn.disabled = true; status.className = 'form-status'; status.textContent = 'Placing your hold...';
+      var send = CFG.holdUrl ? postJSON(CFG.holdUrl, payload) : Promise.resolve({ demo: true });
+      send.then(function (res) {
+        var until = res && res.expires ? new Date(res.expires).getTime() : Date.now() + HOLD_HOURS * 3600e3;
+        p.qty = Math.max(0, p.qty - q);
+        if (shopRender) { shopRender(); } initFeatured();
+        act.innerHTML = '<div class="sent"><h3>Your hold is placed</h3><p>' + (q > 1 ? q + ' of these are' : 'This is') + ' set aside for ' + esc(payload.firstName) + ' until</p><p class="when">' + esc(fmtWhen(until)) + '</p>' +
+          (res && res.emailed === false ? '<p>We could not send the confirmation email, so please write down the time above. ' : '<p>We sent a confirmation to ' + esc(payload.email) + '. ') + 'Bring a photo ID when you pick up at our Warsaw store, 5020 Richmond Rd. Suite\u00a0B. After the hold ends the item goes back on the shelf.</p>' +
+          (CFG.holdUrl ? '' : '<p class="demo-sent">Demo only: nothing was saved and no email was sent.</p>') + '</div>';
+        var h = act.querySelector('h3'); if (h) { h.setAttribute('tabindex', '-1'); h.focus(); }
+      }).catch(function () {
+        btn.disabled = false; status.className = 'form-status error';
+        status.textContent = 'Sorry, we could not place that hold. Please call (804) 456-4500.';
+      });
+    }
+    showOffer();
+    el.addEventListener('click', function (e) {
+      if (e.target === el || e.target.closest('[data-close]')) { closeItem(); return; }
+      var t = e.target.closest('.pm-thumb');
+      if (t) {
+        $('#pm-img', el).src = imgs[+t.getAttribute('data-i')];
+        $$('.pm-thumb', el).forEach(function (x) { x.setAttribute('aria-pressed', x === t ? 'true' : 'false'); });
+      }
+    });
+    $('.pm', el).focus();
+  }
+  document.addEventListener('click', function (e) {
+    var v = e.target.closest('[data-view]');
+    if (v) { lastOpener = v.classList.contains('product-btn') ? v : null; openItem(v.getAttribute('data-view')); }
+  });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') { closeItem(); } });
   function showDemoNotes() {
     var demo = { inventory: inventoryDemo, booking: !CFG.appointmentUrl, contact: !CFG.contactUrl };
     $$('.demo-note').forEach(function (n) { n.classList.toggle('show', !!demo[n.getAttribute('data-for')]); });
@@ -147,7 +262,8 @@
     inventory.forEach(function (p) {
       if (p.qty > 0 && !seen[p.category] && picks.length < 4) { seen[p.category] = true; picks.push(p); }
     });
-    box.innerHTML = picks.map(productCard).join('');
+    box.innerHTML = picks.length ? picks.map(productCard).join('') :
+      '<div class="empty" style="grid-column:1/-1">We are stocking the shelves. Call us at (804) 456-4500 to ask what we have on hand.</div>';
   }
 
   function initShop() {
@@ -173,7 +289,8 @@
       if (state.sort === 'high') { list.sort(function (a, b) { return b.price - a.price; }); }
       if (state.sort === 'name') { list.sort(function (a, b) { return a.name.localeCompare(b.name); }); }
       $('#shop-count').textContent = 'Showing ' + list.length + ' of ' + inventory.length + ' items';
-      grid.innerHTML = list.length ? list.map(productCard).join('') :
+      grid.innerHTML = list.length ? list.map(productCard).join('') : !inventory.length ?
+        '<div class="empty" style="grid-column:1/-1"><strong>We are stocking the shelves.</strong><br>Nothing is listed online yet. Call us at (804) 456-4500 or stop by and we will show you what we have.</div>' :
         '<div class="empty" style="grid-column:1/-1"><strong>Nothing matches that search.</strong><br>Try a different word, or call us at (804) 456-4500 and we will check the back room.</div>';
     }
     $('#shop-search').addEventListener('input', function (e) { state.q = e.target.value; render(); });
@@ -186,6 +303,7 @@
       $$('.chip-btn', chipBox).forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
       render();
     });
+    shopRender = render;
     render();
   }
 
