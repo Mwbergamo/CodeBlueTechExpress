@@ -18,7 +18,7 @@ function te_cw_cfg(): ?array
 {
     $c = te_cfg('cw', null);
     if (!is_array($c)) { return null; }
-    foreach (['company_id', 'public_key', 'private_key', 'client_id', 'board', 'company'] as $k) {
+    foreach (['company_id', 'public_key', 'private_key', 'client_id', 'board'] as $k) {
         if (empty($c[$k])) { return null; }
     }
     return $c;
@@ -108,7 +108,7 @@ function te_cw_create_ticket(array $a): int
     $body = [
         'summary' => te_cw_summary($a),
         'board' => ['id' => $ids['board']],
-        'company' => ['identifier' => $c['company']],
+        'company' => ['identifier' => (string) ($c['company'] ?? '')],
         'contactName' => $a['name'],
         'contactPhoneNumber' => $a['phone'],
         'contactEmailAddress' => $a['email'],

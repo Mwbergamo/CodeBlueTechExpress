@@ -121,7 +121,7 @@ if (preg_match('#^/v4_6_release/apis/3\.0(/.*)$#', $path, $m)) {
     $co = is_file($cf) ? json_decode(file_get_contents($cf), true) : ['companies' => [], 'contacts' => [], 'next' => 40000, 'comms' => [], 'teams' => []];
     $csave = function () use (&$co, $cf) { file_put_contents($cf, json_encode($co)); };
     if ($method === 'GET' && $api === '/company/companyStatuses') { echo json_encode([['id' => 7, 'name' => 'Active']]); exit; }
-    if ($method === 'GET' && $api === '/company/territories') { echo json_encode([['id' => 45, 'name' => 'House Accounts']]); exit; }
+    if ($method === 'GET' && $api === '/company/territories') { echo json_encode(stripos($_GET['conditions'] ?? '', 'Warsaw') !== false ? [['id' => 52, 'name' => 'Warsaw']] : [['id' => 45, 'name' => 'House Accounts']]); exit; }
     if ($method === 'POST' && $api === '/company/companies') {
         foreach ($co['companies'] as $c) { if (strcasecmp($c['identifier'], $body['identifier']) === 0) { http_response_code(400); echo json_encode(['message' => 'Company identifier already exists (mock)']); exit; } }
         if (is_file("$dir/cw_fail_company")) { http_response_code(500); echo json_encode(['message' => 'ConnectWise rejected the company (mock)']); exit; }

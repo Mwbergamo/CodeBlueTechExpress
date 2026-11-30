@@ -151,16 +151,16 @@ function te_rs_active_id(PDO $db): int
     return $id;
 }
 
-function te_rs_territory(string $sender): int
+/** The ConnectWise territory named for the rate location ("Warsaw" or "Richmond"); falls back to rs_territory_id. */
+function te_rs_territory(string $location): int
 {
-    $map = te_cfg('rs_territories', []);                 // optional: ['Rep Name' => 'search text in the territory name']
-    if (is_array($map) && isset($map[$sender]) && is_string($map[$sender])) {
-        try {
-            $rows = te_cw_call('GET', '/company/territories?fields=' . rawurlencode('id,name') . '&conditions=' . rawurlencode('name like "%' . str_replace('"', '', $map[$sender]) . '%"'));
-            if (isset($rows[0]['id'])) { return (int) $rows[0]['id']; }
-        } catch (Throwable $e) { error_log('te rs territory: ' . $e->getMessage()); }
-    }
-    return (int) te_cfg('rs_territory_id', 45);          // House Accounts
+    $map = te_cfg('rs_territories', []);                 // optional: ['Warsaw' => 'exact search text in the territory name']
+    $text = is_array($map) && isset($map[$location]) && is_string($map[$location]) ? $map[$location] : $location;
+    try {
+        $rows = te_cw_call('GET', '/company/territories?fields=' . rawurlencode('id,name') . '&conditions=' . rawurlencode('name like "%' . str_replace('"', '', $text) . '%"'));
+        if (isset($rows[0]['id'])) { return (int) $rows[0]['id']; }
+    } catch (Throwable $e) { error_log('te rs territory: ' . $e->getMessage()); }
+    return (int) te_cfg('rs_territory_id', 45);
 }
 
 /**
@@ -171,14 +171,14 @@ function te_rs_create_cw(PDO $db, array $r): array
 {
     if (!te_cw_enabled()) { throw new RuntimeException('ConnectWise is not connected on this server.'); }
     $id = (int) $r['id'];
-    $name = $r['kind'] === 'Commercial' ? (string) $r['business_name'] : trim($r['first_name'] . ' ' . $r['last_name']);
+    $name = trim($r['first_name'] . ' ' . $r['last_name']);   // the customer's name is the company name
     $active = te_rs_active_id($db);
     $company = (int) $r['cw_company'];
 
     if (!$company) {
         $body = [
             'identifier' => te_rs_account_id($name), 'name' => $name, 'country' => ['id' => 1], 'status' => ['id' => $active],
-            'site' => ['name' => 'Main'], 'territory' => ['id' => te_rs_territory((string) $r['sender'])],
+            'site' => ['name' => 'Main'], 'territory' => ['id' => te_rs_territory((string) $r['location'])],
             'accountNumber' => te_rs_account_id($name), 'dateAcquired' => gmdate('Y-m-d\T00:00:00\Z'),
             'addressLine1' => $r['addr1'], 'city' => $r['city'], 'state' => te_rs_state((string) $r['state']), 'zip' => $r['zip'],
         ];
@@ -257,7 +257,7 @@ function te_rs_finish(PDO $db, int $id): bool
           'addr1' => $r['addr1'], 'addr2' => (string) $r['addr2'], 'city' => $r['city'], 'state' => $r['state'], 'zip' => $r['zip'], 'location' => $r['location'], 'kind' => $r['kind'],
           'rate' => $r['rate'], 'invoices_emailed' => (int) $r['invoices_emailed'], 'sender' => $r['sender'], 'cw_ok' => $ok, 'cw_company' => $r['cw_company'], 'cw_contact' => $r['cw_contact'],
           'cw_status' => $r['cw_status'], 'fail_reason' => $reason];
-    $name = $r['kind'] === 'Commercial' ? $r['business_name'] : $r['first_name'] . ' ' . $r['last_name'];
+    $name = $r['first_name'] . ' ' . $r['last_name'];
     $to = array_filter(array_merge([(string) te_cfg('notice_to', 'express@codebluetechnology.com')], (array) te_cfg('notify_to', [])), 'is_string');
     foreach (array_unique($to) as $addr) {
         try { te_send_mail($addr, 'CodeBlue Express', ($ok ? 'New rate sheet sign up: ' : 'ACTION NEEDED, rate sheet signed but ConnectWise failed: ') . $name, te_rs_notice_html($s), true); }

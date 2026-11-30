@@ -18,14 +18,13 @@
   function render() {
     if (!ctx) { return; }
     if (ctx.done) { shell('<div class="rs-card rs-done"><h2>Thank you!</h2><p>Your rate sheet is signed and your account is set up. We look forward to working with you.</p><p>Questions? Call <a href="tel:+18044564500">(804) 456-4500</a>.</p></div>'); return; }
-    var biz = ctx.kind === 'Commercial';
     shell((err ? '<p class="rs-err" role="alert" id="rs-err">' + esc(err) + '</p>' : '') +
       '<div class="rs-card"><p class="rs-rate">' + money(ctx.rate) + ' <small>per hour, ' + esc(ctx.label) + ' (' + esc(ctx.kind) + ')</small></p>' +
       '<ul class="rs-list"><li><b>Onsite service:</b> 1-hour minimum, 30-minute increments thereafter.</li><li><b>Remote service:</b> 30-minute minimum, 30-minute increments thereafter.</li>' +
       '<li><b>After-hour emergency support:</b> 2-hour minimum, 1.5x your hourly rate (before 8am and after 5pm).</li><li><b>Holidays:</b> 2-hour minimum, 2x your hourly rate.</li>' +
       '<li><b>Travel:</b> billed for 1 direction only, for distances of 20 miles or more.</li><li><b>Payment terms:</b> per-hour work is invoiced upon completion of the work.</li></ul></div>' +
       '<form id="rs-form" novalidate><div class="rs-card"><h2>Your details</h2>' + f('first_name', 'First name', 'text', 'autocomplete="given-name"') + f('last_name', 'Last name', 'text', 'autocomplete="family-name"') +
-      (biz ? f('business_name', 'Business name', 'text', 'autocomplete="organization"') : '') + f('email', 'Email address', 'email', 'autocomplete="email" inputmode="email"') + f('phone', 'Phone number', 'tel', 'autocomplete="tel" inputmode="tel"') +
+      f('email', 'Email address', 'email', 'autocomplete="email" inputmode="email"') + f('phone', 'Phone number', 'tel', 'autocomplete="tel" inputmode="tel"') +
       f('addr1', 'Street address', 'text', 'autocomplete="address-line1"') + f('addr2', 'Apt / suite (optional)', 'text', 'autocomplete="address-line2"') +
       '<div class="rs-row">' + f('city', 'City', 'text', 'autocomplete="address-level2"') + f('state', 'State', 'text', 'autocomplete="address-level1"') + f('zip', 'ZIP', 'text', 'autocomplete="postal-code" inputmode="numeric"') + '</div></div>' +
       '<div class="rs-card">' + yn('want_copy', 'Email me a copy of this sign up and the terms?') + yn('invoices_emailed', 'Email me copies of my invoices?') + '</div>' +
@@ -50,7 +49,6 @@
   }
   function problem() {
     if (!F.first_name.trim() || !F.last_name.trim()) { return 'Please enter your first and last name.'; }
-    if (ctx.kind === 'Commercial' && !F.business_name.trim()) { return 'Please enter your business name.'; }
     if (!/^\S+@\S+\.\S+$/.test(F.email.trim())) { return 'Please enter a valid email address.'; }
     if (F.phone.replace(/\D/g, '').length < 10) { return 'Please enter a phone number with area code.'; }
     if (!F.addr1.trim() || !F.city.trim() || !F.state.trim() || !F.zip.trim()) { return 'Please enter your full address.'; }
@@ -68,7 +66,7 @@
     e.preventDefault(); if (busy) { return; }
     err = problem(); if (err) { render(); return; }
     busy = true; var data = sig ? cv.toDataURL('image/png') : '';
-    var body = { t: token, first_name: F.first_name, last_name: F.last_name, business_name: F.business_name, email: F.email, phone: F.phone, addr1: F.addr1, addr2: F.addr2, city: F.city, state: F.state, zip: F.zip,
+    var body = { t: token, first_name: F.first_name, last_name: F.last_name, email: F.email, phone: F.phone, addr1: F.addr1, addr2: F.addr2, city: F.city, state: F.state, zip: F.zip,
       want_copy: F.want_copy, invoices_emailed: F.invoices_emailed, agree: F.agree, signature: data };
     render();
     fetch(URL_, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

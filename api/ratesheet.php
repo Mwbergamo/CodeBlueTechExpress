@@ -50,14 +50,12 @@ $db->prepare('INSERT INTO ratelimit_rs (ip, at) VALUES (?, ?)')->execute([$ip, t
 
 $first = te_clean((string) ($in['first_name'] ?? ''), 60);
 $last  = te_clean((string) ($in['last_name'] ?? ''), 60);
-$biz   = te_clean((string) ($in['business_name'] ?? ''), 100);
 $email = strtolower(te_clean((string) ($in['email'] ?? ''), 120));
 $phone = te_clean((string) ($in['phone'] ?? ''), 40);
 $a1 = te_clean((string) ($in['addr1'] ?? ''), 100); $a2 = te_clean((string) ($in['addr2'] ?? ''), 100);
 $city = te_clean((string) ($in['city'] ?? ''), 60); $state = te_clean((string) ($in['state'] ?? ''), 30); $zip = te_clean((string) ($in['zip'] ?? ''), 12);
 $sig = (string) ($in['signature'] ?? '');
 if ($first === '' || $last === '' || $a1 === '' || $city === '' || $state === '' || $zip === '') { te_fail(400, 'Please fill in every required field.'); }
-if ($r['kind'] === 'Commercial' && $biz === '') { te_fail(400, 'Please enter your business name.'); }
 if (!filter_var($email, FILTER_VALIDATE_EMAIL)) { te_fail(400, 'Please enter a valid email address.'); }
 if (strlen(preg_replace('/\D/', '', $phone)) < 10) { te_fail(400, 'Please enter a phone number with area code.'); }
 if (empty($in['agree'])) { te_fail(400, 'Please accept the terms to continue.'); }
@@ -68,7 +66,7 @@ $db->exec('BEGIN IMMEDIATE');
 $cur = te_rs_row($db, $token);
 if (!$cur || in_array($cur['status'], ['signed', 'failed', 'void'], true)) { $db->exec('ROLLBACK'); te_json(['ok' => true, 'done' => true]); }
 $db->prepare("UPDATE ratesheets SET status='signing', first_name=?, last_name=?, business_name=?, cust_email=?, phone=?, addr1=?, addr2=?, city=?, state=?, zip=?, want_copy=?, invoices_emailed=?, signature=?, signed_at=?, submitted_at=?, ip=? WHERE id=?")
-   ->execute([$first, $last, $r['kind'] === 'Commercial' ? $biz : '', $email, $phone, $a1, $a2, $city, $state, $zip, empty($in['want_copy']) ? 0 : 1,
+   ->execute([$first, $last, '', $email, $phone, $a1, $a2, $city, $state, $zip, empty($in['want_copy']) ? 0 : 1,
               empty($in['invoices_emailed']) ? 0 : 1, $sig, time(), time(), $ip, (int) $r['id']]);
 $db->exec('COMMIT');
 

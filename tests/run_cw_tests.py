@@ -291,8 +291,6 @@ try:
     check('customer page loads rate and terms', c == 200 and ctx['rate'] == 173.25 and ctx['kind'] == 'Commercial' and not ctx['done'] and 'ACH' not in ctx['legal'], (c, ctx))
     c, js, _ = call(pub, 'GET', '/api/ratesheet.php?t=' + 'x' * 30)
     check('unknown token is refused', c == 404, c)
-    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok, business_name=''))
-    check('commercial needs a business name', c == 400, (c, js))
     c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok, agree=False))
     check('terms must be accepted', c == 400, (c, js))
     c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok, signature=''))
@@ -302,7 +300,7 @@ try:
     co_ = companies()
     comp = list(co_['companies'].values())[-1] if co_['companies'] else {}
     check('signing succeeds and creates the ConnectWise company as Active', c == 200 and js.get('account') is True and comp.get('status', {}).get('name') == 'Active' and comp.get('status', {}).get('id') == 7, (c, js, comp.get('status')))
-    check('company has name, address, state code and the house territory', comp.get('name') == 'Bayside Marine' and comp.get('state') == 'VA' and comp.get('zip') == '22572' and comp.get('territory', {}).get('id') == 45, comp)
+    check('company is named for the customer, with address, state code and the Warsaw territory', comp.get('name') == 'Jo Marlow' and comp.get('state') == 'VA' and comp.get('zip') == '22572' and comp.get('territory', {}).get('id') == 52, comp)
     ct = list(co_['contacts'].values())[-1] if co_['contacts'] else {}
     check('contact is created on that company with phone and email', ct.get('firstName') == 'Jo' and any(x[1]['communicationType'] == 'Email' for x in co_['comms']) and any(x[1]['communicationType'] == 'Phone' for x in co_['comms']), (ct, co_['comms']))
     subs = [x['req']['message']['subject'] for x in mails()[n1:]]
@@ -311,21 +309,21 @@ try:
     check('signing twice does not make a second company', c == 200 and js.get('done') and len(companies()['companies']) == len(co_['companies']), js)
     st = state()
     sh = [x for x in st['sheets'] if x['status'] == 'signed']
-    check('console shows it signed with the ConnectWise company', sh and sh[0]['cwCompany'] and sh[0]['cwStatus'] == 'Active' and sh[0]['business'] == 'Bayside Marine', st['sheets'][:1])
+    check('console shows it signed with the ConnectWise company', sh and sh[0]['cwCompany'] and sh[0]['cwStatus'] == 'Active' and sh[0]['name'] == 'Jo Marlow', st['sheets'][:1])
 
     # counter (walk-in at the desk): no email, link comes back
     n2 = len(mails())
     c, js, _ = act({'action': 'rs_send', 'sender': 'Walk-in', 'location': 'Richmond', 'kind': 'Residential', 'counter': True})
     check('counter sheet returns a link and sends no email', c == 200 and js.get('rsLink') and len(mails()) == n2 and js['sheets'][0]['rate'] == 180.0, (c, js.get('error')))
     tok2 = _re.search(r't=([A-Za-z0-9_-]+)', js['rsLink']).group(1)
-    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok2, business_name='', first_name='Pat', last_name='Lee', email='pat@example.com', want_copy=False))
+    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok2, first_name='Pat', last_name='Lee', email='pat@example.com', want_copy=False))
     pat = [v for v in companies()['companies'].values() if v['name'] == 'Pat Lee']
     check('residential account is named for the person and is Active', c == 200 and pat and pat[0]['status']['name'] == 'Active', (c, js))
 
     # a name already used in ConnectWise gets a numbered identifier instead of failing
     c, js, _ = act({'action': 'rs_send', 'email': 'pat2@example.com', 'sender': 'Casey Mayes', 'location': 'Warsaw', 'kind': 'Residential'})
     tok3 = _re.search(r't=([A-Za-z0-9_-]+)', mails()[-1]['req']['message']['body']['content']).group(1)
-    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok3, business_name='', first_name='Pat', last_name='Lee', email='pat2@example.com'))
+    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok3, first_name='Pat', last_name='Lee', email='pat2@example.com'))
     pats = [v for v in companies()['companies'].values() if v['name'] == 'Pat Lee']
     check('duplicate account name still creates, with a different identifier', c == 200 and js.get('account') is True and len(pats) == 2 and pats[0]['identifier'] != pats[1]['identifier'], (c, js, [p_['identifier'] for p_ in pats]))
 
@@ -334,22 +332,22 @@ try:
     c, js, _ = act({'action': 'rs_send', 'email': 'fail@example.com', 'sender': 'Walk-in', 'location': 'Warsaw', 'kind': 'Commercial'})
     tok4 = _re.search(r't=([A-Za-z0-9_-]+)', mails()[-1]['req']['message']['body']['content']).group(1)
     n3 = len(mails())
-    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok4, business_name='Flaky Co', email='fail@example.com'))
+    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok4, first_name='Flaky', last_name='Co', email='fail@example.com'))
     check('customer sees success even when ConnectWise fails', c == 200 and js.get('done') is True and js.get('account') is False, (c, js))
     check('team alerted that ConnectWise needs attention', any(x['req']['message']['subject'].startswith('ACTION NEEDED') for x in mails()[n3:]), [x['req']['message']['subject'] for x in mails()[n3:]])
-    fl = [x for x in state()['sheets'] if x['business'] == 'Flaky Co']
+    fl = [x for x in state()['sheets'] if x['name'] == 'Flaky Co']
     check('failed sheet is flagged for retry', fl and fl[0]['status'] == 'failed' and fl[0]['fail'], fl)
     os.remove(T + '/cw_fail_company')
     nco = len(companies()['companies'])
     c, js, _ = act({'action': 'rs_retry', 'id': fl[0]['id']})
-    fl2 = [x for x in js['sheets'] if x['business'] == 'Flaky Co']
+    fl2 = [x for x in js['sheets'] if x['name'] == 'Flaky Co']
     check('retry creates the company once and marks it signed', c == 200 and fl2[0]['status'] == 'signed' and len(companies()['companies']) == nco + 1, (c, fl2))
 
     # ConnectWise defaulting the status to something else: it is corrected to Active
     open(T + '/cw_status_override', 'w').close()
     c, js, _ = act({'action': 'rs_send', 'email': 'ov@example.com', 'sender': 'Walk-in', 'location': 'Warsaw', 'kind': 'Commercial'})
     tok5 = _re.search(r't=([A-Za-z0-9_-]+)', mails()[-1]['req']['message']['body']['content']).group(1)
-    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok5, business_name='Override Co', email='ov@example.com'))
+    c, js, _ = call(pub, 'POST', '/api/ratesheet.php', sheet_form(tok5, first_name='Override', last_name='Co', email='ov@example.com'))
     ov = [v for v in companies()['companies'].values() if v['name'] == 'Override Co']
     check('a non-Active status from ConnectWise is corrected to Active', ov and ov[0]['status']['name'] == 'Active', ov)
     os.remove(T + '/cw_status_override')
