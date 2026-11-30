@@ -74,5 +74,6 @@ if ($allowed && !in_array($email, $allowed, true)) { te_deny($email . ' is not o
 session_regenerate_id(true);
 $_SESSION['user'] = ['name' => $name, 'email' => $email, 'exp' => time() + 3600 * (int) te_cfg('session_hours', 10)];
 $_SESSION['csrf'] = bin2hex(random_bytes(20));
-header('Location: /manage/');
+// A version in the address means a new deploy is never answered from an older cached copy of the page.
+header('Location: /manage/?v=' . (@filemtime(__DIR__ . '/../../manage/index.html') ?: time()));
 exit;
