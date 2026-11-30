@@ -1,6 +1,9 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/lib/bootstrap.php';
+require __DIR__ . '/lib/graph.php';
+require __DIR__ . '/lib/connectwise.php';
+require __DIR__ . '/lib/roster.php';
 
 // GET ?from=YYYY-MM-DD&to=YYYY-MM-DD -> JSON list of slot starts that are NOT
 // bookable ("YYYY-MM-DDTHH:00"): full hours and closed days. Names and details
@@ -29,7 +32,8 @@ for ($d = new DateTimeImmutable($from); $d <= new DateTimeImmutable($to); $d = $
     if (!te_is_weekday($day)) { continue; }
     $cap = $caps[$day] ?? $defaultCap;
     foreach (TE_HOURS as $h) {
-        if (($used[$day . '|' . $h] ?? 0) >= $cap) { $out[] = sprintf('%sT%02d:00', $day, $h); }
+        $seats = te_eff_cap($db, $day, $h);   // technicians free in ConnectWise, when Express has a roster
+        if (($used[$day . '|' . $h] ?? 0) >= ($seats ?? $cap)) { $out[] = sprintf('%sT%02d:00', $day, $h); }
     }
 }
 te_json($out);

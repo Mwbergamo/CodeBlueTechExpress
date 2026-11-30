@@ -3,6 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/graph.php';
 require __DIR__ . '/lib/connectwise.php';
+require __DIR__ . '/lib/roster.php';
 
 // Public booking intake. POST JSON { start, reason, name, address, phone, email }.
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') { te_fail(405, 'POST only.'); }

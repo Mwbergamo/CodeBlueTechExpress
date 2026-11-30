@@ -47,6 +47,37 @@ if (preg_match('#^/v4_6_release/apis/3\.0(/.*)$#', $path, $m)) {
     $body = json_decode(file_get_contents('php://input'), true);
     file_put_contents("$dir/cw-calls.log", $method . ' ' . $api . "\n", FILE_APPEND);
 
+
+    $members = [[ 'id' => 11, 'identifier' => 'aroberts', 'firstName' => 'Alex', 'lastName' => 'Roberts' ],
+                [ 'id' => 12, 'identifier' => 'bchen', 'firstName' => 'Bea', 'lastName' => 'Chen' ],
+                [ 'id' => 13, 'identifier' => 'cdiaz', 'firstName' => 'Cal', 'lastName' => 'Diaz' ]];
+    $ef = "$dir/cw-entries.json";
+    $entries = is_file($ef) ? json_decode(file_get_contents($ef), true) : [];
+    if ($method === 'GET' && $api === '/system/members') { echo json_encode($members); exit; }
+    if ($method === 'GET' && $api === '/schedule/entries') {
+        $cond = $_GET['conditions'] ?? '';
+        preg_match('/member\/id in \(([\d,]+)\)/', $cond, $mm);
+        $want = isset($mm[1]) ? array_map('intval', explode(',', $mm[1])) : [];
+        $out = [];
+        foreach ($entries as $e) { if (in_array($e['member']['id'], $want, true)) { $out[] = $e; } }
+        echo json_encode(($_GET['page'] ?? '1') === '1' ? $out : []); exit;
+    }
+    if ($method === 'POST' && $api === '/schedule/entries') {
+        foreach (['objectId', 'member', 'dateStart', 'dateEnd'] as $k) { if (empty($body[$k])) { http_response_code(400); echo json_encode(['message' => 'bad entry (mock)']); exit; } }
+        if (($body['type']['identifier'] ?? '') !== 'S') { http_response_code(400); echo json_encode(['message' => 'bad entry type (mock)']); exit; }
+        $id = 9000 + count($entries);
+        $entries[] = ['id' => $id, 'objectId' => $body['objectId'], 'member' => $body['member'], 'dateStart' => $body['dateStart'], 'dateEnd' => $body['dateEnd'], 'doneFlag' => !empty($body['doneFlag'])];
+        file_put_contents($ef, json_encode($entries)); echo json_encode(['id' => $id]); exit;
+    }
+    if (preg_match('#^/schedule/entries/(\d+)$#', $api, $t) && $method === 'PATCH') {
+        foreach ($entries as &$e) {
+            if ($e['id'] !== (int) $t[1]) { continue; }
+            foreach ($body as $op) { $e[ltrim($op['path'], '/')] = $op['value']; }
+            file_put_contents($ef, json_encode($entries)); echo json_encode($e); exit;
+        }
+        http_response_code(404); echo json_encode(['message' => 'entry not found (mock)']); exit;
+    }
+
     if ($method === 'GET' && $api === '/service/boards') {
         echo json_encode(strpos($_GET['conditions'] ?? '', 'Express') !== false ? [['id' => 7, 'name' => 'Express']] : []); exit;
     }

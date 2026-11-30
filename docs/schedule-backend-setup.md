@@ -98,6 +98,18 @@ The same service also runs the store inventory (Inventory tab in `/manage/`):
 - Optional limits in `config.php`: `hold_limit_per_visitor` (default 5 per hour) and
   `hold_limit_total` (default 60 per hour).
 
+## Technicians and ConnectWise dispatch (seats)
+
+In the console, Capacity > Technicians on Express > Choose technicians lists the active ConnectWise members. Tick the people who take Express visits and save.
+
+- An hour is open to the public while at least one selected technician has nothing on their ConnectWise schedule for that hour (any board, project or activity, the same calendar the Dispatch portal shows). Seats = free technicians, less requests still waiting for a decision.
+- Confirming a request asks which free technician takes the visit. Express then creates a schedule entry (type Service Ticket, one hour) for that technician on the request's ticket, so it shows on their Dispatch page, and the hour counts as busy from then on.
+- Rescheduling a confirmed visit moves that same entry and requires the same technician to be free at the new time. "Finished" early shortens the entry and marks it done, which reopens the seat.
+- A day can still be closed by hand (Close day) for holidays; this overrides free technicians. With nobody selected, the older manual technicians-per-day numbers apply.
+- ConnectWise calendars are read at most every 90 seconds (`'busy_seconds'` in the `cw` block changes this). If ConnectWise cannot be reached, the last calendars read are used, and a warning shows on the Capacity tab.
+- The ConnectWise API member needs read/write on Schedule > Schedule Entries (and read on System > Members).
+- Not covered: working hours or holiday calendars set on a member, and time off that is not stored as a schedule entry. Those only count as busy if they appear as entries on the member's schedule.
+
 ## Tests
 
 `python3 tests/run_tests.py` starts the API with a mock Microsoft server and checks

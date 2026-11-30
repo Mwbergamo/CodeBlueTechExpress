@@ -220,3 +220,11 @@ body.manage { background: var(--bg); }
 .check { display: flex; gap: 10px; align-items: center; font-weight: 600; }
 .check input { width: 20px; height: 20px; }
 .hold h3 { margin: 6px 0 0; font-size: 1.1rem; }
+
+/* technicians on Express */
+.cap-top.techs { justify-content: space-between; }
+.tech-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tech-list { display: grid; gap: 2px; max-height: 320px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 6px; background: var(--surface); }
+.tech-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 8px; min-height: 44px; }
+.tech-row:hover { background: var(--surface-2); }
+.tech-row small { color: var(--ink-faint); margin-left: 6px; }

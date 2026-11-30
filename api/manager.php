@@ -3,6 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/graph.php';
 require __DIR__ . '/lib/connectwise.php';
+require __DIR__ . '/lib/roster.php';
 
 /*
  * Staff API for the Schedule Manager (Microsoft 365 sign-in required).
@@ -30,6 +31,7 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
             $a['sr'] = $r['cw_ticket'] !== null ? (int) $r['cw_ticket'] : null;
             $a['cwWait'] = $r['cw_ticket'] === null && in_array($r['status'], TE_ACTIVE, true);
         }
+        if ($r['tech_id'] !== null) { $a['tech'] = ['id' => (int) $r['tech_id'], 'name' => (string) $r['tech_name'], 'onCalendar' => $r['sched_entry'] !== null]; }
         if ($r['ended_at'] !== null) { $a['endedAt'] = (int) $r['ended_at']; }
         if ($r['moved_day'] !== null) { $a['movedFrom'] = ['day' => $r['moved_day'], 'hour' => (int) $r['moved_hour']]; }
         $appts[(int) $r['id']] = $a; $ids[] = (int) $r['id'];
@@ -61,9 +63,13 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
                     'phone' => $r['phone'], 'address' => $r['address'], 'status' => $r['status'],
                     'created' => (int) $r['created'], 'expires' => (int) $r['expires']];
     }
+    $tech = te_cw_enabled() ? te_roster($db) : [];
+    $hourCap = $tech ? te_hour_caps($db) : [];
     te_session();
     return ['ok' => true, 'inv' => $inv, 'holds' => $holds, 'me' => ['name' => $user['name'], 'email' => $user['email']], 'csrf' => $_SESSION['csrf'] ?? '',
             'appts' => array_values($appts), 'capacity' => (object) $cap, 'defaultCap' => te_default_cap($db), 'outbox' => $out,
+            'techs' => array_map(fn($id, $n) => ['id' => $id, 'name' => $n], array_keys($tech), array_values($tech)),
+            'techMode' => $tech && $hourCap, 'hourCap' => (object) $hourCap, 'techWarning' => te_setting($db, 'cw_busy_err') ?: null,
             'cwOn' => te_cw_enabled(), 'cwWarning' => te_setting($db, 'cw_warning') ?: null, 'warning' => $warning];
 }
 
@@ -92,6 +98,13 @@ function te_mail_or_fail(PDO $db, array $a, string $kind, array $in, array $user
     return (int) $db->lastInsertId();
 }
 
+/** The dispatch calendar entry for a visit: [member, start, end] in UTC. A visit that ended early ends then. */
+function te_entry_for(array $row, int $minutes = 60): array
+{
+    [$s] = te_block_ts($row['day'], (int) $row['hour']);
+    return ['member' => (int) $row['tech_id'], 'start' => te_utc($s), 'end' => te_utc($s + 60 * max(15, min(60, $minutes)))];
+}
+
 /** Writes what the technician just did onto the ConnectWise ticket (status, notes, new time). */
 function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $user): ?string
 {
@@ -103,7 +116,8 @@ function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $use
     $job = ['notes' => []];
     if ($act === 'confirm') {
         $job['status'] = (string) ($c['status_scheduled'] ?? 'Scheduled');
-        $job['notes'][] = 'Approved by ' . $who . ' in the Schedule Manager for ' . te_when($row['day'], (int) $row['hour']) . '. Confirmation emailed to the customer.';
+        if (!empty($row['tech_id'])) { $job['entry'] = te_entry_for($row); }
+        $job['notes'][] = ($row['tech_name'] ? 'Assigned to ' . $row['tech_name'] . '. ' : '') . 'Approved by ' . $who . ' in the Schedule Manager for ' . te_when($row['day'], (int) $row['hour']) . '. Confirmation emailed to the customer.';
     } elseif ($act === 'deny') {
         if (!empty($c['status_denied'])) { $job['status'] = (string) $c['status_denied']; }
         $job['notes'][] = 'Declined by ' . $who . ' in the Schedule Manager. Customer emailed.';
@@ -112,10 +126,16 @@ function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $use
     } elseif ($act === 'reschedule') {
         $job['summary'] = te_cw_summary($row);
         $job['required'] = te_cw_required($row);
+        if (!empty($row['tech_id'])) { if (empty($row['sched_entry'])) { $job['entry'] = te_entry_for($row); } else { $job['move'] = te_entry_for($row); } }
         $job['notes'][] = 'Moved by ' . $who . ' from ' . te_when($before['day'], (int) $before['hour']) . ' to ' . te_when($row['day'], (int) $row['hour']) . '. Customer emailed.';
     } elseif ($act === 'finish') {
         if (!empty($c['status_completed'])) { $job['status'] = (string) $c['status_completed']; }
         $at = (int) ($ctx['at'] ?? 60);
+        if (!empty($row['tech_id'])) {
+            $e = te_entry_for($row, $at);
+            $e['done'] = true;
+            if (empty($row['sched_entry'])) { $job['entry'] = $e; } else { $job['move'] = $e; }
+        }
         $job['notes'][] = 'Visit ended by ' . $who . ($at < 60 ? ' about ' . $at . ' minutes in.' : ' after the full hour.');
     }
     return te_cw_push($db, (int) $row['id'], (int) $row['cw_ticket'], $job);
@@ -163,6 +183,48 @@ if ($act === 'defaultcap') {
     te_json(te_state($db, $user));
 }
 
+
+if ($act === 'openday') {
+    $days = $in['days'] ?? [];
+    if (!is_array($days) || !$days || count($days) > 31) { te_fail(400, 'Bad dates.'); }
+    $del = $db->prepare('DELETE FROM capacity WHERE day=?');
+    foreach ($days as $d) { if (!is_string($d) || !te_valid_day($d)) { te_fail(400, 'Bad date.'); } $del->execute([$d]); }
+    te_json(te_state($db, $user));
+}
+
+/* ---- technicians on Express (ConnectWise members) ---- */
+if ($act === 'members') {
+    if (!te_cw_enabled()) { te_fail(409, 'ConnectWise is not connected yet.'); }
+    try { $list = te_cw_members(); } catch (Throwable $e) { te_fail(502, 'ConnectWise members could not be loaded. ' . $e->getMessage()); }
+    $out = te_state($db, $user); $out['members'] = $list;
+    te_json($out);
+}
+if ($act === 'savetechs') {
+    if (!te_cw_enabled()) { te_fail(409, 'ConnectWise is not connected yet.'); }
+    $want = $in['ids'] ?? [];
+    if (!is_array($want) || count($want) > 40) { te_fail(400, 'Pick up to 40 technicians.'); }
+    $want = array_values(array_unique(array_map('intval', $want)));
+    try { $all = te_cw_members(); } catch (Throwable $e) { te_fail(502, 'ConnectWise members could not be loaded, so nothing was changed. ' . $e->getMessage()); }
+    $byId = [];
+    foreach ($all as $m) { $byId[$m['id']] = $m['name']; }
+    foreach ($want as $id) { if (!isset($byId[$id])) { te_fail(400, 'One of those people is not an active ConnectWise member.'); } }
+    $db->exec('BEGIN IMMEDIATE');
+    $db->exec('DELETE FROM techs');
+    $ins = $db->prepare('INSERT INTO techs (member_id, name, added) VALUES (?,?,?)');
+    foreach ($want as $id) { $ins->execute([$id, $byId[$id], te_now_ms()]); }
+    $db->exec('COMMIT');
+    te_roster_invalidate($db);
+    te_json(te_state($db, $user));
+}
+if ($act === 'freetechs') {
+    $day = (string) ($in['day'] ?? ''); $hr = (int) ($in['hour'] ?? -1);
+    if (!te_valid_day($day) || !in_array($hr, TE_HOURS, true)) { te_fail(400, 'Bad time.'); }
+    $exceptId = !empty($in['id']) ? (int) ltrim((string) $in['id'], 'R') : null;
+    $free = te_roster_on($db) ? te_free_techs($db, $day, $hr, $exceptId, true) : null;
+    $out = te_state($db, $user);
+    $out['free'] = $free === null ? null : array_map(fn($id, $n) => ['id' => $id, 'name' => $n], array_keys($free), array_values($free));
+    te_json($out);
+}
 
 function te_item(PDO $db, $id): array
 {
@@ -281,7 +343,13 @@ if (!in_array($act, ['confirm', 'deny', 'ask', 'reschedule'], true)) { te_fail(4
 if ($act === 'confirm') {
     if (!$open) { te_fail(409, 'That request was already handled.'); }
     if (te_cw_enabled() && empty($a['cw_ticket'])) { te_fail(409, 'This request is not in ConnectWise yet, so it cannot be approved. It retries automatically; try again in a minute.'); }
-    if (te_confirmed($db, $a['day'], (int) $a['hour'], $id) >= te_cap_of($db, $a['day'])) { te_fail(409, 'All seats this hour are already confirmed.'); }
+    $techPick = null;
+    if (te_roster_on($db) && ($free = te_free_techs($db, $a['day'], (int) $a['hour'], $id, true)) !== null) {
+        $tid = (int) ($in['tech'] ?? 0);
+        if (!$free) { te_fail(409, 'No technician is free at ' . te_when($a['day'], (int) $a['hour']) . ' in ConnectWise. Reschedule this request or ask the customer.'); }
+        if (!isset($free[$tid])) { te_fail(409, 'Pick which technician takes this visit (only technicians free at that time can be chosen).'); }
+        $techPick = [$tid, $free[$tid]];
+    } elseif (te_confirmed($db, $a['day'], (int) $a['hour'], $id) >= te_cap_of($db, $a['day'])) { te_fail(409, 'All seats this hour are already confirmed.'); }
 }
 if ($act === 'deny' && !$open) { te_fail(409, 'That request was already handled.'); }
 if ($act === 'ask') {
@@ -294,6 +362,10 @@ if ($act === 'reschedule') {
     $nd = (string) ($in['day'] ?? ''); $nh = (int) ($in['hour'] ?? -1);
     if (!te_slot_ok($nd, $nh) || ($nd === $a['day'] && $nh === (int) $a['hour'])) { te_fail(400, 'Pick a different, open time.'); }
     if (!te_slot_free($db, $nd, $nh, $id)) { te_fail(409, 'That hour has no open seat.'); }
+    if ($a['status'] === 'confirmed' && $a['tech_id'] !== null && te_roster_on($db)) {
+        $free = te_free_techs($db, $nd, $nh, $id, true);
+        if ($free !== null && !isset($free[(int) $a['tech_id']])) { te_fail(409, $a['tech_name'] . ' is not free at ' . te_when($nd, $nh) . ' in ConnectWise. Pick another time.'); }
+    }
 }
 
 $kind = $act;
@@ -301,7 +373,7 @@ te_mail_or_fail($db, $a, $kind, $in, $user);
 
 $db->exec('BEGIN IMMEDIATE');
 if ($act === 'confirm') {
-    $db->prepare("UPDATE appointments SET status='confirmed' WHERE id=?")->execute([$id]);
+    $db->prepare("UPDATE appointments SET status='confirmed', tech_id=?, tech_name=? WHERE id=?")->execute([$techPick[0] ?? null, $techPick[1] ?? null, $id]);
 } elseif ($act === 'deny') {
     $db->prepare("UPDATE appointments SET status='denied' WHERE id=?")->execute([$id]);
 } elseif ($act === 'ask') {

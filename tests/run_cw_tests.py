@@ -15,7 +15,7 @@ cfg = """<?php return [
  'booking_limit_per_visitor' => 100,
  'cw' => ['company_id' => 'co', 'public_key' => 'pub', 'private_key' => 'priv', 'client_id' => 'cw-client',
           'base_url' => 'http://127.0.0.1:8081', 'board' => 'Express', 'company' => 'TechExpress',
-          'status_new' => 'New', 'status_scheduled' => 'Scheduled', 'status_denied' => 'Declined', 'sync_seconds' => 0],
+          'status_new' => 'New', 'status_scheduled' => 'Scheduled', 'status_denied' => 'Declined', 'sync_seconds' => 0, 'busy_seconds' => 0],
 ];"""
 open(T + '/te-private/config.php', 'w').write(cfg)
 env = dict(os.environ, TE_PRIVATE_DIR=T + '/te-private', MOCK_DIR=T)
@@ -176,6 +176,97 @@ try:
     c, js, _ = book(D4, 12, 'Vic Nocreds')
     check('booking survives bad ConnectWise credentials', c == 200, (c, js))
     open(T + '/te-private/config.php', 'w').write(cfg)
+
+    # ---- 11. technician roster: seats come from ConnectWise dispatch calendars ----
+    def entries(): 
+        f = T + '/cw-entries.json'
+        return json.load(open(f)) if os.path.exists(f) else []
+    def add_entry(member, day, hour, mins=60, eid=None):
+        es = entries()
+        ny = datetime.datetime.combine(day, datetime.time(hour, 0))
+        # tests run with the same America/New_York offset PHP uses; compute UTC via zoneinfo
+        from zoneinfo import ZoneInfo
+        s_ = ny.replace(tzinfo=ZoneInfo('America/New_York')).astimezone(datetime.timezone.utc)
+        e_ = s_ + datetime.timedelta(minutes=mins)
+        es.append({'id': 7000 + len(es), 'member': {'id': member}, 'objectId': 1, 'dateStart': s_.strftime('%Y-%m-%dT%H:%M:%SZ'), 'dateEnd': e_.strftime('%Y-%m-%dT%H:%M:%SZ'), 'doneFlag': False})
+        json.dump(es, open(T + '/cw-entries.json', 'w'))
+    R1, R2, R3 = nwd(11), nwd(13), nwd(15)
+    # no roster yet: manual capacity (default 2) still rules
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R1}&to={R1}')
+    check('before any roster, nothing is blocked on an empty day', c == 200 and js == [], js)
+    c, js, _ = act({'action': 'members'})
+    check('members list loads from ConnectWise', c == 200 and [m['name'] for m in js['members']] == ['Alex Roberts', 'Bea Chen', 'Cal Diaz'], (c, js.get('error')))
+    c, js, _ = act({'action': 'savetechs', 'ids': [11, 12, 999]})
+    check('cannot select someone who is not an active member', c == 400, (c, js))
+    c, js, _ = act({'action': 'savetechs', 'ids': [11, 12]})
+    check('roster saved', c == 200 and [t['name'] for t in js['techs']] == ['Alex Roberts', 'Bea Chen'] and js['techMode'] is True, (c, js.get('techs')))
+    check('console gets seats per hour', js['hourCap'].get(f'{R1}|11') == 2, js['hourCap'].get(f'{R1}|11'))
+
+    # a dispatch entry makes that technician busy at that hour only
+    add_entry(11, R1, 11)
+    st = state()
+    check('one technician busy leaves one seat', st['hourCap'][f'{R1}|11'] == 1 and st['hourCap'][f'{R1}|12'] == 2, (st['hourCap'][f'{R1}|11'], st['hourCap'][f'{R1}|12']))
+    add_entry(12, R1, 12, 30)
+    add_entry(11, R1, 12, 30)
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R1}&to={R1}')
+    check('everyone busy closes that hour on the public calendar (any overlap counts)', f'{R1}T12:00' in js and f'{R1}T11:00' not in js, js)
+    c, js, _ = book(R1, 12, 'Full Hour')
+    check('and a visitor cannot book it', c == 409, (c, js))
+    c, js, _ = book(R1, 11, 'Rae Roster')
+    check('the free seat can be booked', c == 200, (c, js))
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R1}&to={R1}')
+    check('then that hour is full', f'{R1}T11:00' in js, js)
+
+    # confirm needs a technician who is free
+    rae = find(state(), 'Rae Roster')
+    c, js, _ = act({'action': 'freetechs', 'id': rae['id'], 'day': R1.isoformat(), 'hour': 11})
+    check('confirm dialog lists only free technicians', c == 200 and [t['name'] for t in js['free']] == ['Bea Chen'], (c, js.get('free')))
+    c, js, _ = act({'action': 'confirm', 'id': rae['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    check('confirm without choosing a technician is refused', c == 409, (c, js))
+    c, js, _ = act({'action': 'confirm', 'id': rae['id'], 'tech': 11, 'subject': 'Confirmed', 'body': 'ok'})
+    check('cannot pick a technician who is busy then', c == 409, (c, js))
+    c, js, _ = act({'action': 'confirm', 'id': rae['id'], 'tech': 12, 'subject': 'Confirmed', 'body': 'ok'})
+    rae = find(js, 'Rae Roster') if c == 200 else {}
+    check('confirm with a free technician works and records who', c == 200 and rae['tech']['name'] == 'Bea Chen' and rae['tech']['onCalendar'] is True, (c, rae))
+    es = [e for e in entries() if e['objectId'] == rae.get('sr')]
+    check('a dispatch entry exists for that technician and ticket, one hour', len(es) == 1 and es[0]['member']['id'] == 12 and
+          datetime.datetime.fromisoformat(es[0]['dateEnd'].replace('Z', '+00:00')) - datetime.datetime.fromisoformat(es[0]['dateStart'].replace('Z', '+00:00')) == datetime.timedelta(hours=1), es)
+    st = state()
+    check('the confirmed visit is not counted twice (1 seat, 1 booked)', st['hourCap'][f'{R1}|11'] == 1 and len([a for a in st['appts'] if a['day'] == R1.isoformat() and a['hour'] == 11 and a['status'] == 'confirmed']) == 1, st['hourCap'][f'{R1}|11'])
+    check('ticket note records the assignment', any('Assigned to Bea Chen' in x for x in tickets()[rae['sr']]['notes']), tickets()[rae['sr']]['notes'])
+
+    # reschedule keeps the same technician and moves the entry; blocked if they are busy then
+    add_entry(12, R1, 14)
+    c, js, _ = act({'action': 'reschedule', 'id': rae['id'], 'day': R1.isoformat(), 'hour': 14, 'subject': 's', 'body': 'b'})
+    check("cannot move to an hour when their technician is busy", c == 409 and 'Bea Chen' in js.get('error', ''), (c, js.get('error')))
+    c, js, _ = act({'action': 'reschedule', 'id': rae['id'], 'day': R1.isoformat(), 'hour': 15, 'subject': 's', 'body': 'b'})
+    mine = [e for e in entries() if e['id'] == es[0]['id']][0]
+    check('moving updates the same dispatch entry', c == 200 and mine['dateStart'] != es[0]['dateStart'] and len(entries()) == len([1 for _ in entries()]), (c, js.get('error')))
+    check('and does not create a second entry', len([e for e in entries() if e['objectId'] == rae['sr']]) == 1)
+
+    # finish early shortens the entry and marks it done, freeing the technician
+    c, js, _ = act({'action': 'finish', 'id': rae['id'], 'at': 30})
+    mine = [e for e in entries() if e['id'] == es[0]['id']][0]
+    s_ = datetime.datetime.fromisoformat(mine['dateStart'].replace('Z', '+00:00')); e_ = datetime.datetime.fromisoformat(mine['dateEnd'].replace('Z', '+00:00'))
+    check('finishing early shortens the dispatch entry and marks it done', c == 200 and e_ - s_ == datetime.timedelta(minutes=30) and mine['doneFlag'] is True, (c, mine))
+
+    # ConnectWise down: roster seats come from the last known calendars; nothing crashes
+    down(True)
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R1}&to={R1}')
+    check('public calendar still answers while ConnectWise is down', c == 200 and isinstance(js, list), (c, js))
+    down(False)
+
+    # a day closed by hand stays closed in roster mode
+    act({'action': 'capacity', 'days': [R3.isoformat()], 'cap': 0})
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R3}&to={R3}')
+    check('a day set to closed is closed even with free technicians', len(js) == 5, js)
+    act({'action': 'openday', 'days': [R3.isoformat()]})
+    c, js, _ = call(pub, 'GET', f'/api/availability.php?from={R3}&to={R3}')
+    check('and reopens when reopened', js == [], js)
+
+    # removing everyone from the roster returns to manual capacity
+    c, js, _ = act({'action': 'savetechs', 'ids': []})
+    check('empty roster turns technician mode off', c == 200 and js['techMode'] is False and js['techs'] == [], (c, js.get('techMode')))
 finally:
     for p in procs: p.terminate()
     err = open(T + '/app.err').read()

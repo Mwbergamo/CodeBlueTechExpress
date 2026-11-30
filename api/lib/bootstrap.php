@@ -188,10 +188,11 @@ CREATE TABLE IF NOT EXISTS holds (
   created INTEGER NOT NULL, expires INTEGER NOT NULL, closed INTEGER
 );
 CREATE INDEX IF NOT EXISTS ix_hold_item ON holds(item_id, status, expires);
+CREATE TABLE IF NOT EXISTS techs (member_id INTEGER PRIMARY KEY, name TEXT NOT NULL, added INTEGER NOT NULL);
 SQL);
     // Columns added after the first release (safe to run on every request).
     $have = array_column($db->query('PRAGMA table_info(appointments)')->fetchAll(), 'name');
-    foreach (['cw_ticket INTEGER', 'cw_error TEXT', 'cw_push TEXT', 'cw_notified INTEGER NOT NULL DEFAULT 0'] as $def) {
+    foreach (['cw_ticket INTEGER', 'cw_error TEXT', 'cw_push TEXT', 'cw_notified INTEGER NOT NULL DEFAULT 0', 'tech_id INTEGER', 'tech_name TEXT', 'sched_entry INTEGER'] as $def) {
         if (!in_array(strtok($def, ' '), $have, true)) { $db->exec('ALTER TABLE appointments ADD COLUMN ' . $def); }
     }
     return $db;
@@ -277,6 +278,9 @@ function te_slot_ok(string $day, int $hour): bool
 
 function te_slot_free(PDO $db, string $day, int $hour, ?int $exceptId = null): bool
 {
+    if (function_exists('te_roster_left') && te_roster_left($db, $day, $hour, $exceptId) !== null) {
+        return te_roster_left($db, $day, $hour, $exceptId) > 0;   // seats come from the technicians selected on Express
+    }
     return te_used($db, $day, $hour, $exceptId) < te_cap_of($db, $day);
 }
 

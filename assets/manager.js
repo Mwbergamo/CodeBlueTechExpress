@@ -57,7 +57,7 @@
   var S = {
     signedIn: false, tab: 'requests', filter: 'action', sort: 'when',
     day: UPCOMING[0], capacity: {}, defaultCap: DEFAULT_CAP, appts: [], outbox: [], modal: null, toast: '', flash: null,
-    checking: !DEMO, csrf: '', me: null, busy: false, cwOn: false, cwWarning: '', warning: '',
+    checking: !DEMO, csrf: '', me: null, busy: false, cwOn: false, cwWarning: '', warning: '', techs: [], techMode: false, hourCap: {}, techWarning: '',
     inv: [], holds: [], invQ: '', holdView: 'active'
   };
 
@@ -84,6 +84,7 @@
     for (var k in (j.capacity || {})) { if (Object.prototype.hasOwnProperty.call(j.capacity, k)) { S.capacity[k] = j.capacity[k]; } }
     S.defaultCap = j.defaultCap; S.outbox = j.outbox || []; S.csrf = j.csrf || S.csrf; S.me = j.me || S.me; S.signedIn = true;
     S.inv = j.inv || []; S.holds = j.holds || [];
+    S.techs = j.techs || []; S.techMode = !!j.techMode; S.hourCap = j.hourCap || {}; S.techWarning = j.techWarning || '';
     S.cwOn = !!j.cwOn; S.cwWarning = j.cwWarning || ''; S.warning = j.warning || '';
   }
   function load(quiet) {
@@ -126,9 +127,13 @@
       A({ day: wd(4), hour: 15, name: 'Sam Reilly', phone: '(804) 555-0172', email: 'sreilly@example.com', address: '5 Oak Ln, Tappahannock, VA 22560', reason: 'Wants a quote on a full home network.', status: 'pending' }),
       A({ day: wd(5), hour: 11, name: 'Beth Carmody', phone: '(804) 555-0103', email: 'beth.c@example.com', address: '19 Shore Dr, Warsaw, VA 22572', reason: 'Tablet screen is cracked.', status: 'denied' })
     ];
-    S.capacity[wd(4)] = 1;
     S.capacity[wd(6)] = 0;
-    S.capacity[wd(7)] = 3;
+    S.cwOn = true; S.techMode = true;
+    S.techs = DEMO_MEMBERS.slice(0, 3).map(function (m) { return { id: m.id, name: m.name }; });
+    var ti = 0;
+    S.appts.forEach(function (a) {
+      if (a.status === 'confirmed' || a.status === 'completed') { a.tech = ti++ % 2 ? { id: 12, name: 'Bea Chen', onCalendar: true } : { id: 11, name: 'Alex Roberts', onCalendar: true }; }
+    });
     seedInv();
   }
   function seedInv() {
@@ -151,10 +156,24 @@
 
   /* ---------------------------------------------------------------- seats */
   function capOf(day) { return S.capacity.hasOwnProperty(day) ? S.capacity[day] : S.defaultCap; }
+  /* Seats in one hour. With technicians chosen, ConnectWise decides (free technicians); otherwise the manual number per day. */
+  var DEMO_MEMBERS = [{ id: 11, name: 'Alex Roberts', ident: 'aroberts' }, { id: 12, name: 'Bea Chen', ident: 'bchen' }, { id: 13, name: 'Cal Diaz', ident: 'cdiaz' }, { id: 14, name: 'Dana Ellis', ident: 'dellis' }, { id: 15, name: 'Eli Foster', ident: 'efoster' }];
+  function demoBusy(day, h) { var n = 0, i; for (i = 0; i < day.length; i++) { n += day.charCodeAt(i); } return ((n + h) % 5 === 0) ? 1 : 0; }
+  function capHour(day, h) {
+    if (!S.techMode) { return capOf(day); }
+    if (S.capacity.hasOwnProperty(day) && S.capacity[day] === 0) { return 0; }
+    if (DEMO) { return Math.max(0, S.techs.length - demoBusy(day, h)); }
+    return S.hourCap.hasOwnProperty(day + '|' + h) ? S.hourCap[day + '|' + h] : 0;
+  }
+  function dayCap(day) { return S.techMode ? Math.max.apply(null, HOURS.map(function (h) { return capHour(day, h); })) : capOf(day); }
+  function freeTechsDemo(a) {
+    var taken = S.appts.filter(function (x) { return x !== a && x.day === a.day && x.hour === a.hour && x.tech && active(x); }).map(function (x) { return x.tech.id; });
+    return S.techs.filter(function (t, i) { return taken.indexOf(t.id) < 0 && !(i === 0 && demoBusy(a.day, a.hour)); });
+  }
   function inBlock(day, h) { return S.appts.filter(function (a) { return a.day === day && a.hour === h; }); }
   function active(a) { return a.status === 'pending' || a.status === 'asked' || a.status === 'confirmed'; }
   function seats(day, h) {
-    var list = inBlock(day, h), cap = capOf(day);
+    var list = inBlock(day, h), cap = capHour(day, h);
     var used = list.filter(active).length;
     var early = list.filter(function (a) { return a.status === 'completed' && a.endedAt != null && a.endedAt < 60; })
       .sort(function (x, y) { return x.endedAt - y.endedAt; });
@@ -216,7 +235,7 @@
 
   function apply(kind, a, subject, body, ctx) {
     ctx = ctx || {};
-    if (kind === 'confirm') { a.status = 'confirmed'; }
+    if (kind === 'confirm') { a.status = 'confirmed'; var tp = S.techs.filter(function (x) { return x.id === ctx.tech; })[0]; if (tp) { a.tech = { id: tp.id, name: tp.name, onCalendar: true }; } }
     if (kind === 'reschedule') { a.movedFrom = { day: a.day, hour: a.hour }; a.day = ctx.day; a.hour = ctx.hour; if (a.status === 'asked') { a.status = 'pending'; } }
     if (kind === 'deny') { a.status = 'denied'; }
     if (kind === 'ask') { a.status = 'asked'; a.thread.push({ from: 'us', at: Date.now(), text: ctx.question }); }
@@ -243,7 +262,7 @@
     }
     var thread = a.thread.length ? '<details class="thread"><summary>' + a.thread.length + (a.thread.length === 1 ? ' message' : ' messages') + ' with ' + esc(a.name.split(' ')[0]) + '</summary>' +
       a.thread.map(function (m) { return '<div class="msg"><b>' + (m.from === 'us' ? 'We asked' : a.name.split(' ')[0] + ' replied') + '</b>' + esc(m.text) + '</div>'; }).join('') + '</details>' : '';
-    var chips = chip(a) + (a.sr ? '<span class="chip chip-moved" title="ConnectWise ticket number">SR#' + a.sr + '</span>' : '') + (a.cwWait ? '<span class="chip chip-warn" title="Not created in ConnectWise yet; this retries automatically">Waiting for ConnectWise</span>' : '') + (a.movedFrom ? '<span class="chip chip-moved">Moved from ' + dayShort(a.movedFrom.day) + '</span>' : '') + (s.over && active(a) ? '<span class="chip chip-warn">Over capacity</span>' : '');
+    var chips = chip(a) + (a.sr ? '<span class="chip chip-moved" title="ConnectWise ticket number">SR#' + a.sr + '</span>' : '') + (a.cwWait ? '<span class="chip chip-warn" title="Not created in ConnectWise yet; this retries automatically">Waiting for ConnectWise</span>' : '') + (a.tech ? '<span class="chip chip-moved" title="Assigned technician. The visit is on their ConnectWise Dispatch calendar.">' + esc(a.tech.name) + '</span>' : '') + (a.movedFrom ? '<span class="chip chip-moved">Moved from ' + dayShort(a.movedFrom.day) + '</span>' : '') + (s.over && active(a) ? '<span class="chip chip-warn">Over capacity</span>' : '');
     var canConfirm = s.confirmed < s.cap && !a.cwWait;
     var btns = '';
     if (act) {
@@ -283,10 +302,10 @@
   }
 
   function vSchedule() {
-    var day = S.day, cap = capOf(day);
+    var day = S.day, cap = dayCap(day);
     var chips = UPCOMING.map(function (k) {
       var d = parse(k), pend = S.appts.filter(function (a) { return a.day === k && (a.status === 'pending' || a.status === 'asked'); }).length;
-      return '<button class="daychip' + (capOf(k) === 0 ? ' closed' : '') + '" data-act="day" data-day="' + k + '" aria-pressed="' + (k === day) + '">' + DOW[d.getDay()] + '<small>' + MON[d.getMonth()] + ' ' + d.getDate() + '</small>' + (pend ? '<span class="dot" aria-label="' + pend + ' pending">' + pend + '</span>' : '') + '</button>';
+      return '<button class="daychip' + (dayCap(k) === 0 ? ' closed' : '') + '" data-act="day" data-day="' + k + '" aria-pressed="' + (k === day) + '">' + DOW[d.getDay()] + '<small>' + MON[d.getMonth()] + ' ' + d.getDate() + '</small>' + (pend ? '<span class="dot" aria-label="' + pend + ' pending">' + pend + '</span>' : '') + '</button>';
     }).join('');
     var pub = HOURS.map(function (h) { var p = publicLabel(day, h); return '<div class="pub ' + p.cls + '"><b>' + hourLabel(h) + '</b>' + esc(p.t) + (p.n ? '<br><small>' + esc(p.n) + '</small>' : '') + '</div>'; }).join('');
     var blocks = HOURS.map(function (h) {
@@ -312,8 +331,14 @@
     }).join('');
     return '<div class="m-intro"><h2>Day schedule</h2><p>Each hour has one seat per available technician.</p></div><div class="daystrip" role="group" aria-label="Choose a day">' + chips + '</div>' +
       '<div class="public-strip"><h3>What the public calendar shows for this day</h3><p>Seats held by pending requests are already hidden from customers.</p><div class="pub-pills">' + pub + '</div></div>' +
-      '<div class="day-head"><h2>' + dayLong(day) + '</h2>' + stepper(day, 'Technicians available') + '</div>' +
-      (cap === 0 ? '<div class="empty-state"><h3>Closed for appointments</h3><p>Set at least one technician to open this day to the public.</p></div>' : '<div class="blocks">' + blocks + '</div>');
+      '<div class="day-head"><h2>' + dayLong(day) + '</h2>' + dayControl(day) + '</div>' +
+      (cap === 0 ? '<div class="empty-state"><h3>Closed for appointments</h3><p>' + (S.techMode ? 'You closed this day, or no selected technician is free. Reopen it to follow their ConnectWise calendars again.' : 'Set at least one technician to open this day to the public.') + '</p></div>' : '<div class="blocks">' + blocks + '</div>');
+  }
+  function dayControl(day) {
+    if (!S.techMode) { return stepper(day, 'Technicians available'); }
+    var closed = S.capacity.hasOwnProperty(day) && S.capacity[day] === 0, c = dayCap(day);
+    return '<div class="stepper"><span class="toolbar"><label>' + (closed ? 'Closed by you' : 'Free technicians, busiest hour: <b>' + c + '</b>') + '</label></span>' +
+      '<button class="btn btn-ghost btn-sm" data-act="' + (closed ? 'openday' : 'closeday') + '" data-day="' + day + '">' + (closed ? 'Reopen day' : 'Close day') + '</button></div>';
   }
   function stepper(day, label) {
     var c = capOf(day);
@@ -322,7 +347,32 @@
       '<button class="icon-btn" data-act="cap" data-day="' + day + '" data-d="1" aria-label="One more"' + (c >= MAX_CAP ? ' disabled' : '') + '>' + ic('plus') + '</button></div>';
   }
 
+  function techCard() {
+    if (!S.cwOn && !DEMO) { return ''; }
+    var chips = S.techs.length ? S.techs.map(function (t) { return '<span class="chip chip-moved">' + esc(t.name) + '</span>'; }).join(' ') : '';
+    return '<div class="cap-top techs"><div><h3 style="margin:0 0 4px">Technicians on Express</h3>' +
+      (S.techs.length ? '<p>These ConnectWise people take Express visits. An hour is open to the public only while one of them has nothing else on their Dispatch calendar.</p><div class="tech-chips">' + chips + '</div>'
+        : '<p>Choose the ConnectWise technicians who take Express visits. Until you do, the manual number of technicians per day below is used.</p>') +
+      (S.techWarning ? '<p class="seatnote bad">' + esc(S.techWarning) + '</p>' : '') + '</div>' +
+      '<button class="btn btn-primary btn-sm" data-act="pickTechs">' + ic('plus') + ' ' + (S.techs.length ? 'Change technicians' : 'Choose technicians') + '</button></div>';
+  }
+  function vCapacityTech() {
+    var weeks = WEEKS.map(function (wk, wi) {
+      var days = wk.map(function (k) {
+        var d = parse(k), past = k < TODAY_K, closed = S.capacity.hasOwnProperty(k) && S.capacity[k] === 0, c = dayCap(k);
+        var used = Math.max.apply(null, HOURS.map(function (h) { return seats(k, h).used; }));
+        var over = Math.max.apply(null, HOURS.map(function (h) { return seats(k, h).over; }));
+        return '<div class="capday' + (past ? ' past' : '') + (closed || c === 0 ? ' zero' : '') + (over ? ' conflict' : '') + '"><h4>' + DOW[d.getDay()] + '<small>' + MON[d.getMonth()] + ' ' + d.getDate() + (k === TODAY_K ? ' (today)' : '') + '</small></h4>' +
+          '<div class="stepper"><span class="num">' + c + '</span><span class="small">free at best</span></div>' +
+          '<p class="small' + (over ? ' bad' : '') + '">' + (closed ? 'Closed by you' : c === 0 ? 'Nobody free' : over ? 'Over by ' + over + ' in a busy hour' : 'Busiest hour: ' + used + ' of ' + c) + '</p>' +
+          (past ? '' : '<button class="btn btn-ghost btn-sm" data-act="' + (closed ? 'openday' : 'closeday') + '" data-day="' + k + '">' + (closed ? 'Reopen' : 'Close day') + '</button>') + '</div>';
+      }).join('');
+      return '<section class="week"><div class="week-head"><h3>' + (wi === 0 ? 'This week' : wi === 1 ? 'Next week' : 'Week of ' + dayShort(wk[0])) + '</h3></div><div class="week-days">' + days + '</div></section>';
+    }).join('');
+    return '<div class="m-intro"><h2>Capacity</h2><p>Seats come from the technicians you chose and their ConnectWise Dispatch calendars. Close a day by hand for holidays or events.</p></div>' + techCard() + weeks;
+  }
   function vCapacity() {
+    if (S.techMode) { return vCapacityTech(); }
     var top = '<div class="cap-top"><div><h3 style="margin:0 0 4px">Default for open days</h3><p>Used for any day you have not set yourself.</p></div>' +
       '<div class="stepper"><button class="icon-btn" data-act="defcap" data-d="-1" aria-label="Lower default"' + (S.defaultCap <= 0 ? ' disabled' : '') + '>' + ic('minus') + '</button><span class="num">' + S.defaultCap + '</span>' +
       '<button class="icon-btn" data-act="defcap" data-d="1" aria-label="Raise default"' + (S.defaultCap >= MAX_CAP ? ' disabled' : '') + '>' + ic('plus') + '</button></div></div>';
@@ -341,7 +391,7 @@
       var sel = '<option value="">Set all days to...</option>' + [0, 1, 2, 3, 4, 5, 6].map(function (n) { return '<option value="' + n + '">' + n + (n === 0 ? ' (closed)' : n === 1 ? ' technician' : ' technicians') + '</option>'; }).join('');
       return '<section class="week"><div class="week-head"><h3>' + (wi === 0 ? 'This week' : wi === 1 ? 'Next week' : 'Week of ' + dayShort(wk[0])) + '</h3><span class="set"><label for="wk' + wi + '" class="visually-hidden">Set whole week</label><select id="wk' + wi + '" data-week="' + wi + '">' + sel + '</select></span></div><div class="week-days">' + days + '</div></section>';
     }).join('');
-    return '<div class="m-intro"><h2>Capacity</h2><p>How many technicians can take appointments each day. Zero closes the day.</p></div>' + top + weeks;
+    return '<div class="m-intro"><h2>Capacity</h2><p>How many technicians can take appointments each day. Zero closes the day.</p></div>' + techCard() + top + weeks;
   }
 
   function thumb(i) {
@@ -403,6 +453,14 @@
       '<div class="field"><label for="m-body">Message</label><textarea id="m-body">' + esc(m.body) + '</textarea></div>' +
       '<p class="modal-err" id="m-err" role="alert"></p><div class="modal-actions"><button type="button" class="btn btn-ghost" data-act="close">Cancel</button><button type="submit" class="btn btn-primary">' + ic('send') + ' ' + cta + '</button></div></form></div></div>';
   }
+  function techField(M) {
+    if (!S.techMode) { return ''; }
+    if (M.free === undefined) { return '<p class="modal-sub">Checking who is free in ConnectWise...</p>'; }
+    var list = M.free || [];
+    if (!list.length) { return '<p class="seatnote bad">No selected technician is free at this time in ConnectWise. Reschedule this request or ask the customer.</p>'; }
+    return '<div class="field"><label for="m-tech">Technician for this visit</label><select id="m-tech" data-modal="tech"><option value="">Choose a technician...</option>' +
+      list.map(function (t) { return '<option value="' + t.id + '"' + (+M.tech === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') + '</select></div>';
+  }
   function vModal() {
     var M = S.modal; if (!M) { return ''; }
     var a = M.id && M.kind !== 'item' && M.kind !== 'release' ? find(M.id) : null;
@@ -432,7 +490,19 @@
       var hh = holdById(M.id);
       return mailForm('release', { name: hh.firstName + ' ' + hh.lastName, email: hh.email, itemName: hh.itemName }, {}, '', 'Release this hold', 'The item goes back on the website. The customer gets this email.', 'Release and send');
     }
-    if (M.kind === 'confirm') { return mailForm('confirm', a, {}, '', 'Confirm ' + esc(a.name.split(' ')[0]) + '\'s visit', dayLong(a.day) + ' at ' + hourLabel(a.hour) + '. This sends the confirmation email.', 'Confirm and send'); }
+    if (M.kind === 'techs') {
+      var q = (M.q || '').toLowerCase(), picked = Object.keys(M.sel).filter(function (k) { return M.sel[k]; }).length;
+      var rows = !M.members ? '<p class="modal-sub">' + (M.err ? '' : 'Loading ConnectWise members...') + '</p>' : M.members.filter(function (m) { return !q || (m.name + ' ' + m.ident).toLowerCase().indexOf(q) >= 0; }).map(function (m) {
+        return '<label class="check tech-row"><input type="checkbox" data-techid="' + m.id + '"' + (M.sel[m.id] ? ' checked' : '') + '> <span>' + esc(m.name) + (m.ident ? ' <small>' + esc(m.ident) + '</small>' : '') + '</span></label>';
+      }).join('');
+      return '<div class="backdrop" data-act="backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1" id="modal"><h2 id="m-title">Technicians on Express</h2>' +
+        '<p class="modal-sub">Choose who takes Express visits. Anything on their ConnectWise Dispatch calendar (any board, project or activity) makes them busy for that hour, and a confirmed visit is added to the technician you pick.</p>' +
+        '<div class="form"><div class="field"><label for="tech-q">Search</label><input id="tech-q" type="search" data-bind="techQ" value="' + esc(M.q || '') + '" placeholder="Name or ConnectWise login"></div>' +
+        '<div class="tech-list" role="group" aria-label="ConnectWise members">' + rows + '</div>' +
+        '<p class="modal-err" role="alert">' + esc(M.err || '') + '</p><div class="modal-actions"><span class="modal-sub" style="margin:0 auto 0 0">' + picked + ' selected</span><button type="button" class="btn btn-ghost" data-act="close">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" data-act="savetechs"' + (!M.members || S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Saving...' : 'Save technicians') + '</button></div></div></div></div>';
+    }
+    if (M.kind === 'confirm') { return mailForm('confirm', a, {}, techField(M), 'Confirm ' + esc(a.name.split(' ')[0]) + '\'s visit', dayLong(a.day) + ' at ' + hourLabel(a.hour) + '. This sends the confirmation email' + (S.techMode ? ' and puts the visit on the technician\'s ConnectWise calendar.' : '.'), 'Confirm and send'); }
     if (M.kind === 'deny') {
       var cancel = a.status === 'confirmed';
       var rs = '<div class="field"><label for="m-reason">Reason to share</label><select id="m-reason" data-modal="reason">' + DENY_REASONS.map(function (r, i) { return '<option value="' + i + '"' + (+M.reason === i ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></div>';
@@ -445,7 +515,7 @@
     }
     if (M.kind === 'reschedule') {
       var days = UPCOMING.map(function (k) {
-        var ok = capOf(k) > 0 && HOURS.some(function (h) { return (k !== a.day || h !== a.hour) && seats(k, h).free > 0; });
+        var ok = dayCap(k) > 0 && HOURS.some(function (h) { return (k !== a.day || h !== a.hour) && seats(k, h).free > 0; });
         return '<button type="button" class="pick-day" data-act="pickday" data-day="' + k + '" aria-pressed="' + (M.day === k) + '"' + (ok ? '' : ' disabled') + '>' + DOW[parse(k).getDay()] + '<small>' + MON[parse(k).getMonth()] + ' ' + parse(k).getDate() + '</small></button>';
       }).join('');
       var hrs = M.day ? '<div class="pick-hours">' + HOURS.map(function (h) {
@@ -504,6 +574,18 @@
   function openModal(kind, id) {
     var M = { kind: kind, id: id };
     if (kind === 'deny') { M.reason = 0; }
+    if (kind === 'confirm' && S.techMode) {
+      var ap = find(id);
+      if (DEMO) { M.free = freeTechsDemo(ap); if (M.free.length === 1) { M.tech = M.free[0].id; } }
+      else {
+        post({ action: 'freetechs', id: id, day: ap.day, hour: ap.hour }).then(function (r) {
+          if (!S.modal || S.modal !== M) { return; }
+          if (r.ok) { M.free = r.json.free || []; if (M.free.length === 1) { M.tech = M.free[0].id; } }
+          else { M.free = []; }
+          render();
+        });
+      }
+    }
     S.modal = M; render();
   }
   document.addEventListener('click', function (e) {
@@ -519,6 +601,41 @@
     if (act === 'tab') { S.tab = t.getAttribute('data-tab'); render(); window.scrollTo(0, 0); return; }
     if (act === 'day') { S.day = t.getAttribute('data-day'); render(); return; }
     if (act === 'cap') { var k = t.getAttribute('data-day'), c = capOf(k) + (+t.getAttribute('data-d')); S.capacity[k] = Math.max(0, Math.min(MAX_CAP, c)); render(); saveCap([k], S.capacity[k]); return; }
+    if (act === 'closeday' || act === 'openday') {
+      var cd = t.getAttribute('data-day');
+      if (act === 'closeday') { S.capacity[cd] = 0; } else { delete S.capacity[cd]; }
+      render();
+      if (!DEMO) { post(act === 'closeday' ? { action: 'capacity', days: [cd], cap: 0 } : { action: 'openday', days: [cd] }).then(function (r) { if (!r.ok) { toast(r.error); load(true); } else { render(); } }); }
+      return;
+    }
+    if (act === 'pickTechs') {
+      var sel = {}; S.techs.forEach(function (x) { sel[x.id] = true; });
+      var TM = { kind: 'techs', members: null, sel: sel, q: '', err: '' };
+      S.modal = TM;
+      if (DEMO) { TM.members = DEMO_MEMBERS; render(); return; }
+      render();
+      post({ action: 'members' }).then(function (r) {
+        if (S.modal !== TM) { return; }
+        if (r.ok) { TM.members = r.json.members || []; } else { TM.err = r.error; }
+        render();
+      });
+      return;
+    }
+    if (act === 'savetechs') {
+      var TM2 = S.modal, ids = Object.keys(TM2.sel).filter(function (k) { return TM2.sel[k]; }).map(Number);
+      if (DEMO) {
+        S.techs = DEMO_MEMBERS.filter(function (m) { return ids.indexOf(m.id) >= 0; }).map(function (m) { return { id: m.id, name: m.name }; });
+        S.techMode = S.techs.length > 0; S.modal = null; toast(S.techMode ? 'Saved ' + S.techs.length + ' technicians.' : 'No technicians chosen. The manual number per day applies.'); return;
+      }
+      if (S.busy) { return; }
+      S.busy = true; render();
+      post({ action: 'savetechs', ids: ids }).then(function (r) {
+        S.busy = false;
+        if (r.ok) { S.modal = null; toast(S.techMode ? 'Saved. Seats now follow their ConnectWise calendars.' : 'No technicians chosen. The manual number per day applies.'); }
+        else if (S.signedIn) { TM2.err = r.error; render(); }
+      });
+      return;
+    }
     if (act === 'defcap') {
       S.defaultCap = Math.max(0, Math.min(MAX_CAP, S.defaultCap + (+t.getAttribute('data-d')))); render();
       if (!DEMO) { post({ action: 'defaultcap', cap: S.defaultCap }).then(function (r) { if (!r.ok) { toast(r.error); load(true); } else { render(); } }); }
@@ -605,6 +722,9 @@
       files.forEach(function (f) { shrink(f, function (u) { if (u) { S.modal.draft.images.push({ id: null, url: u }); } if (--pending === 0) { render(); } }); });
       return;
     }
+    if (t.getAttribute('data-techid')) { S.modal.sel[t.getAttribute('data-techid')] = t.checked; var cnt = $('.modal-actions .modal-sub'); if (cnt) { cnt.textContent = Object.keys(S.modal.sel).filter(function (k) { return S.modal.sel[k]; }).length + ' selected'; } return; }
+    if (t.getAttribute('data-modal') === 'tech') { S.modal.tech = t.value ? +t.value : null; return; }
+    if (t.getAttribute('data-bind') === 'techQ') { return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
     if (t.getAttribute('data-bind')) { S[t.getAttribute('data-bind')] = t.value; render(); return; }
     if (t.getAttribute('data-week') != null) { if (t.value === '') { return; } var wkDays = WEEKS[+t.getAttribute('data-week')].filter(function (k) { return k >= TODAY_K; }); wkDays.forEach(function (k) { S.capacity[k] = +t.value; }); render(); if (wkDays.length) { saveCap(wkDays, +t.value); } return; }
@@ -612,6 +732,7 @@
   });
   document.addEventListener('input', function (e) {
     var t = e.target;
+    if (t.getAttribute('data-bind') === 'techQ') { S.modal.q = t.value; render(); var tq = $('#tech-q'); if (tq) { tq.focus(); tq.setSelectionRange(tq.value.length, tq.value.length); } return; }
     if (t.getAttribute('data-bind') === 'invQ') { S.invQ = t.value; render(); var q = $('#inv-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
     if (t.getAttribute('data-modal') === 'question') {
@@ -655,12 +776,13 @@
     if (!subj || !body) { err.textContent = 'Subject and message cannot be empty.'; return; }
     if (M.kind === 'ask' && !(M.question || '').trim()) { err.textContent = 'Type your question first.'; $('#m-q').focus(); return; }
     if (M.kind === 'confirm' && seats(a.day, a.hour).confirmed >= seats(a.day, a.hour).cap) { err.textContent = 'All seats this hour are already confirmed.'; return; }
-    var ctx = { day: M.day, hour: M.hour, question: (M.question || '').trim() };
+    if (M.kind === 'confirm' && S.techMode && !M.tech) { err.textContent = M.free && !M.free.length ? 'No technician is free at this time.' : 'Choose which technician takes this visit.'; var ms = $('#m-tech'); if (ms) { ms.focus(); } return; }
+    var ctx = { day: M.day, hour: M.hour, question: (M.question || '').trim(), tech: M.tech };
     if (DEMO) { apply(M.kind, a, subj, body, ctx); return; }
     if (S.busy) { return; }
     S.busy = true; err.textContent = 'Sending...';
     var btn = e.target.querySelector('button[type="submit"]'); if (btn) { btn.disabled = true; }
-    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, question: ctx.question }).then(function (r) {
+    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, question: ctx.question, tech: ctx.tech }).then(function (r) {
       S.busy = false;
       if (r.ok) {
         var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question sent' };

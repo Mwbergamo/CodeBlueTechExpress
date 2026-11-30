@@ -162,7 +162,7 @@ function te_cw_board_tickets(): array
  *   ['status' => 'Scheduled', 'summary' => '...', 'required' => '...', 'notes' => ['...']]
  * Steps are removed as they succeed, so a retry never repeats finished work.
  */
-function te_cw_apply(int $ticket, array &$job): void
+function te_cw_apply(int $ticket, array &$job, ?PDO $db = null, ?int $apptId = null): void
 {
     if (isset($job['status'])) { te_cw_set_status($ticket, (string) $job['status']); unset($job['status']); }
     if (isset($job['summary'])) {
@@ -171,6 +171,29 @@ function te_cw_apply(int $ticket, array &$job): void
             ['op' => 'replace', 'path' => '/requiredDate', 'value' => $job['required']],
         ]);
         unset($job['summary'], $job['required']);
+    }
+    if (isset($job['entry'])) {                       // put the visit on the technician's Dispatch calendar
+        $e = $job['entry'];
+        $r = te_cw_call('POST', '/schedule/entries', [
+            'objectId' => $ticket, 'type' => ['identifier' => 'S'], 'member' => ['id' => (int) $e['member']],
+            'dateStart' => $e['start'], 'dateEnd' => $e['end'], 'doneFlag' => !empty($e['done']),
+        ]);
+        if (empty($r['id'])) { throw new RuntimeException('ConnectWise did not return a schedule entry.'); }
+        if ($db && $apptId) { $db->prepare('UPDATE appointments SET sched_entry=? WHERE id=?')->execute([(int) $r['id'], $apptId]); }
+        unset($job['entry']);
+        if ($db && function_exists('te_roster_invalidate')) { te_roster_invalidate($db); }
+    }
+    if (isset($job['move'])) {                        // new time, or shortened because the visit ended early
+        $m = $job['move'];
+        $eid = 0;
+        if ($db && $apptId) { $q = $db->prepare('SELECT sched_entry FROM appointments WHERE id=?'); $q->execute([$apptId]); $eid = (int) $q->fetchColumn(); }
+        if ($eid) {
+            $ops = [['op' => 'replace', 'path' => '/dateStart', 'value' => $m['start']], ['op' => 'replace', 'path' => '/dateEnd', 'value' => $m['end']]];
+            if (!empty($m['done'])) { $ops[] = ['op' => 'replace', 'path' => '/doneFlag', 'value' => true]; }
+            te_cw_call('PATCH', '/schedule/entries/' . $eid, $ops);
+        }
+        unset($job['move']);
+        if ($db && function_exists('te_roster_invalidate')) { te_roster_invalidate($db); }
     }
     while (!empty($job['notes'])) { te_cw_note($ticket, (string) $job['notes'][0]); array_shift($job['notes']); }
 }
@@ -185,7 +208,7 @@ function te_cw_push(PDO $db, int $apptId, int $ticket, array $job): ?string
         $job = array_merge($old, $job, ['notes' => array_merge($old['notes'] ?? [], $job['notes'] ?? [])]);
     }
     $err = null;
-    try { te_cw_apply($ticket, $job); } catch (Throwable $e) { $err = $e->getMessage(); }
+    try { te_cw_apply($ticket, $job, $db, $apptId); } catch (Throwable $e) { $err = $e->getMessage(); }
     $db->prepare('UPDATE appointments SET cw_push=?, cw_error=? WHERE id=?')
        ->execute([$err === null ? null : json_encode($job), $err, $apptId]);
     if ($err !== null) {
