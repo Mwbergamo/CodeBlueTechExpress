@@ -17,5 +17,7 @@ window.TE_CONFIG = {
   contactUrl: null,
   // Schedule Manager (staff console). Leave null for the demo console.
   // GET -> state JSON; POST -> actions. Needs ~/te-private/config.php on the server.
-  managerUrl: '/api/manager.php'
+  managerUrl: '/api/manager.php',
+  // Customer rate sheet page (/rate-sheet/): GET ?t=TOKEN, POST the signed form.
+  ratesheetUrl: '/api/ratesheet.php'
 };

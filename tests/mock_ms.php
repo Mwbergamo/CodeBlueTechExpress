@@ -116,6 +116,27 @@ if (preg_match('#^/v4_6_release/apis/3\.0(/.*)$#', $path, $m)) {
         }
         echo json_encode($out); exit;
     }
+    // ---- company / contact (rate sheets)
+    $cf = "$dir/cw-companies.json";
+    $co = is_file($cf) ? json_decode(file_get_contents($cf), true) : ['companies' => [], 'contacts' => [], 'next' => 40000, 'comms' => [], 'teams' => []];
+    $csave = function () use (&$co, $cf) { file_put_contents($cf, json_encode($co)); };
+    if ($method === 'GET' && $api === '/company/companyStatuses') { echo json_encode([['id' => 7, 'name' => 'Active']]); exit; }
+    if ($method === 'GET' && $api === '/company/territories') { echo json_encode([['id' => 45, 'name' => 'House Accounts']]); exit; }
+    if ($method === 'POST' && $api === '/company/companies') {
+        foreach ($co['companies'] as $c) { if (strcasecmp($c['identifier'], $body['identifier']) === 0) { http_response_code(400); echo json_encode(['message' => 'Company identifier already exists (mock)']); exit; } }
+        if (is_file("$dir/cw_fail_company")) { http_response_code(500); echo json_encode(['message' => 'ConnectWise rejected the company (mock)']); exit; }
+        $id = ++$co['next']; $body['id'] = $id;
+        if (is_file("$dir/cw_status_override")) { $body['status'] = ['id' => 9, 'name' => 'Pending']; } else { $body['status'] = ['id' => $body['status']['id'], 'name' => 'Active']; }
+        $co['companies'][$id] = $body; $csave(); echo json_encode(['id' => $id]); exit;
+    }
+    if (preg_match('#^/company/companies/(\d+)$#', $api, $t)) {
+        $id = (int) $t[1];
+        if ($method === 'GET') { echo json_encode(['id' => $id, 'status' => $co['companies'][$id]['status'] ?? null]); exit; }
+        if ($method === 'PATCH') { $co['companies'][$id]['status'] = ['id' => $body[0]['value']['id'], 'name' => 'Active']; $csave(); echo json_encode(['id' => $id]); exit; }
+    }
+    if (preg_match('#^/company/companies/(\d+)/teams$#', $api, $t) && $method === 'POST') { $co['teams'][] = [(int) $t[1], $body]; $csave(); echo json_encode(['id' => 1]); exit; }
+    if ($method === 'POST' && $api === '/company/contacts') { $id = ++$co['next']; $body['id'] = $id; $co['contacts'][$id] = $body; $csave(); echo json_encode(['id' => $id]); exit; }
+    if (preg_match('#^/company/contacts/(\d+)/communications$#', $api, $t) && $method === 'POST') { $co['comms'][] = [(int) $t[1], $body]; $csave(); echo json_encode(['id' => 1]); exit; }
     http_response_code(404); echo json_encode(['message' => 'unknown mock route ' . $api]); exit;
 }
 

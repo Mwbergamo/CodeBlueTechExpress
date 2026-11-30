@@ -189,6 +189,19 @@ CREATE TABLE IF NOT EXISTS holds (
 );
 CREATE INDEX IF NOT EXISTS ix_hold_item ON holds(item_id, status, expires);
 CREATE TABLE IF NOT EXISTS techs (member_id INTEGER PRIMARY KEY, name TEXT NOT NULL, added INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ratesheets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT NOT NULL UNIQUE,
+  email TEXT NOT NULL, sender TEXT NOT NULL, sent_by TEXT NOT NULL,
+  location TEXT NOT NULL, kind TEXT NOT NULL, rate REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'sent', fail_reason TEXT,
+  first_name TEXT, last_name TEXT, business_name TEXT, cust_email TEXT, phone TEXT,
+  addr1 TEXT, addr2 TEXT, city TEXT, state TEXT, zip TEXT,
+  want_copy INTEGER NOT NULL DEFAULT 0, invoices_emailed INTEGER NOT NULL DEFAULT 0,
+  signature TEXT, signed_at INTEGER, ip TEXT,
+  cw_company INTEGER, cw_contact INTEGER, cw_status TEXT,
+  sent_at INTEGER NOT NULL, resent_at INTEGER, submitted_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS ratelimit_rs (ip TEXT NOT NULL, at INTEGER NOT NULL);
 SQL);
     // Columns added after the first release (safe to run on every request).
     $have = array_column($db->query('PRAGMA table_info(appointments)')->fetchAll(), 'name');

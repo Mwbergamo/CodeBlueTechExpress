@@ -58,7 +58,8 @@
     signedIn: false, tab: 'requests', filter: 'action', sort: 'when',
     day: UPCOMING[0], capacity: {}, defaultCap: DEFAULT_CAP, appts: [], outbox: [], modal: null, toast: '', flash: null,
     checking: !DEMO, csrf: '', me: null, busy: false, cwOn: false, cwWarning: '', warning: '', techs: [], techMode: false, hourCap: {}, techWarning: '',
-    inv: [], holds: [], invQ: '', holdView: 'active'
+    inv: [], holds: [], invQ: '', holdView: 'active',
+    sheets: [], rsReps: ['Walk-in', 'Casey Mayes', 'Michael Bergamo'], rsRates: { Warsaw: 173.25, Richmond: 180 }
   };
 
   /* ---------------------------------------------------------------- inventory helpers */
@@ -84,6 +85,7 @@
     for (var k in (j.capacity || {})) { if (Object.prototype.hasOwnProperty.call(j.capacity, k)) { S.capacity[k] = j.capacity[k]; } }
     S.defaultCap = j.defaultCap; S.outbox = j.outbox || []; S.csrf = j.csrf || S.csrf; S.me = j.me || S.me; S.signedIn = true;
     S.inv = j.inv || []; S.holds = j.holds || [];
+    S.sheets = j.sheets || []; if (j.rsReps) { S.rsReps = j.rsReps; } if (j.rsRates) { S.rsRates = j.rsRates; }
     S.techs = j.techs || []; S.techMode = !!j.techMode; S.hourCap = j.hourCap || {}; S.techWarning = j.techWarning || '';
     S.cwOn = !!j.cwOn; S.cwWarning = j.cwWarning || ''; S.warning = j.warning || '';
   }
@@ -112,6 +114,10 @@
   function seed() {
     var n = 0;
     function A(o) { o.id = 'R' + (++n); o.thread = o.thread || []; o.created = o.created || Date.now() - n * 3600e3; return o; }
+    S.sheets = [
+      { id: 'S2', email: 'ops@baysidemarine.example', sender: 'Walk-in', sentBy: 'demo', location: 'Warsaw', kind: 'Commercial', rate: 173.25, status: 'sent', fail: null, name: '', business: '', phone: '', cwCompany: null, cwStatus: null, link: '../rate-sheet/?t=demo', sent: Date.now() - 3600e3 },
+      { id: 'S1', email: 'jo@example.com', sender: 'Walk-in', sentBy: 'demo', location: 'Warsaw', kind: 'Residential', rate: 173.25, status: 'signed', fail: null, name: 'Jo Marlow', business: '', phone: '(804) 555-0111', cwCompany: 40190, cwStatus: 'Active', link: null, sent: Date.now() - 86400e3 }
+    ];
     S.appts = [
       A({ day: wd(0), hour: 11, name: 'Harold Pruitt', phone: '(804) 333-0142', email: 'hpruitt@example.com', address: '212 Court St, Warsaw, VA 22572', reason: 'Laptop would not start this morning.', status: 'completed', endedAt: 30 }),
       A({ day: wd(0), hour: 12, name: 'Marcy Dillard', phone: '(804) 333-0177', email: 'marcy.d@example.com', address: '88 Menokin Rd, Warsaw, VA 22572', reason: 'Setting up a new HP printer.', status: 'confirmed' }),
@@ -443,6 +449,38 @@
       }).join('') + '</div>';
   }
 
+  /* ---------------------------------------------------------------- rate sheets */
+  var RS_LABEL = { sent: 'Waiting for customer', signing: 'Signing', signed: 'Signed, in ConnectWise', failed: 'Signed, ConnectWise needs a retry', void: 'Cancelled' };
+  function vSheets() {
+    var rows = S.sheets.map(function (x) {
+      var who = x.business || x.name || x.email || 'Walk-in customer', chip = x.status === 'signed' ? 'chip-confirmed' : x.status === 'failed' ? 'chip-warn' : x.status === 'void' ? 'chip-denied' : 'chip-pending';
+      var acts = '';
+      if (x.status === 'sent') {
+        acts = (x.link ? '<a class="btn btn-ghost btn-sm" href="' + esc(x.link) + '" target="_blank" rel="noopener">Open form</a>' : '') +
+          (x.email ? '<button class="btn btn-ghost btn-sm" data-act="rsresend" data-id="' + x.id + '">Resend email</button>' : '') +
+          '<button class="btn btn-danger btn-sm" data-act="rsvoid" data-id="' + x.id + '">Cancel</button>';
+      } else if (x.status === 'failed') { acts = '<button class="btn btn-primary btn-sm" data-act="rsretry" data-id="' + x.id + '">Retry ConnectWise</button>'; }
+      return '<article class="mail" style="padding:14px 16px;display:grid;gap:6px"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><strong>' + esc(who) + '</strong><span class="chip ' + chip + '">' + RS_LABEL[x.status] + '</span></div>' +
+        '<div class="to">' + esc(x.location) + ' ' + esc(x.kind) + ', ' + money.format(x.rate) + '/hr' + (x.email ? ' | ' + esc(x.email) : '') + (x.phone ? ' | ' + esc(x.phone) : '') + ' | sent by ' + esc(x.sender) + ' on ' + when(x.sent * (x.sent < 1e12 ? 1000 : 1)) + '</div>' +
+        (x.cwCompany ? '<div class="to">ConnectWise company #' + x.cwCompany + (x.cwStatus ? ', status ' + esc(x.cwStatus) : '') + '</div>' : '') +
+        (x.fail ? '<p class="seatnote bad">' + esc(x.fail) + '</p>' : '') + (acts ? '<div style="display:flex;flex-wrap:wrap;gap:8px">' + acts + '</div>' : '') + '</article>';
+    }).join('');
+    return '<div class="m-intro"><h2>Rate sheets</h2><p>Send a customer the rates to review and sign. A signed sheet adds them to ConnectWise as an Active company.</p><button class="btn btn-primary" data-act="newrs">' + ic('plus') + ' New rate sheet</button></div>' +
+      (S.sheets.length ? '<div class="mails">' + rows + '</div>' : '<div class="empty-state"><h3>No rate sheets yet</h3><p>Press New rate sheet, pick Walk-in or a team member, and send it to the customer.</p></div>');
+  }
+  function rsModal(M) {
+    var sel = function (id, key, opts) { return '<select id="' + id + '" data-rs="' + key + '">' + opts.map(function (o) { return '<option' + (M[key] === o ? ' selected' : '') + '>' + esc(o) + '</option>'; }).join('') + '</select>'; };
+    return '<div class="backdrop" data-act="backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1" id="modal"><h2 id="m-title">New rate sheet</h2>' +
+      '<p class="modal-sub">The customer reviews the rates, fills in their details and signs. No payment details are collected.</p><form class="form" id="rs-form" novalidate>' +
+      '<div class="field"><label for="rs-sender">Sent by</label>' + sel('rs-sender', 'sender', S.rsReps) + '</div>' +
+      '<div class="field"><label for="rs-loc">Rate location</label>' + sel('rs-loc', 'location', ['Warsaw', 'Richmond']) + '<p class="seatnote">' + money.format(S.rsRates[M.location] || 0) + ' per hour</p></div>' +
+      '<div class="field"><label for="rs-kind">Account type</label>' + sel('rs-kind', 'acct', ['Commercial', 'Residential']) + '</div>' +
+      '<label class="check"><input type="checkbox" data-rs="counter"' + (M.counter ? ' checked' : '') + '> <span>Customer is at the counter. Open the form here instead of emailing it.</span></label>' +
+      (M.counter ? '' : '<div class="field"><label for="rs-email">Customer email</label><input id="rs-email" type="email" data-rs="email" value="' + esc(M.email) + '" placeholder="name@example.com" autocomplete="off"></div>') +
+      '<p class="modal-err" id="m-err" role="alert">' + esc(M.err || '') + '</p><div class="modal-actions"><button type="button" class="btn btn-ghost" data-act="close">Cancel</button>' +
+      '<button type="submit" class="btn btn-primary"' + (S.busy ? ' disabled' : '') + '>' + ic('send') + ' ' + (S.busy ? 'Working...' : M.counter ? 'Open the form' : 'Send rate sheet') + '</button></div></form></div></div>';
+  }
+
   /* ---------------------------------------------------------------- modals */
   function mailForm(kind, a, ctx, extra, title, sub, cta) {
     var m = emailFor(kind, a, ctx);
@@ -490,6 +528,7 @@
       var hh = holdById(M.id);
       return mailForm('release', { name: hh.firstName + ' ' + hh.lastName, email: hh.email, itemName: hh.itemName }, {}, '', 'Release this hold', 'The item goes back on the website. The customer gets this email.', 'Release and send');
     }
+    if (M.kind === 'rs') { return rsModal(M); }
     if (M.kind === 'techs') {
       var q = (M.q || '').toLowerCase(), picked = Object.keys(M.sel).filter(function (k) { return M.sel[k]; }).length;
       var rows = !M.members ? '<p class="modal-sub">' + (M.err ? '' : 'Loading ConnectWise members...') + '</p>' : M.members.filter(function (m) { return !q || (m.name + ' ' + m.ident).toLowerCase().indexOf(q) >= 0; }).map(function (m) {
@@ -551,8 +590,8 @@
   function vApp() {
     var needs = S.appts.filter(function (a) { return a.status === 'pending' || a.status === 'asked'; }).length;
     var nHolds = S.holds.filter(function (h) { return holdState(h) === 'active'; }).length;
-    var tabs = [['requests', 'Requests', needs], ['schedule', 'Schedule', 0], ['capacity', 'Capacity', 0], ['inventory', 'Inventory', nHolds], ['mail', 'Sent emails', 0]];
-    var main = S.tab === 'requests' ? vRequests() : S.tab === 'schedule' ? vSchedule() : S.tab === 'capacity' ? vCapacity() : S.tab === 'inventory' ? vInventory() : vMail();
+    var tabs = [['requests', 'Requests', needs], ['schedule', 'Schedule', 0], ['capacity', 'Capacity', 0], ['inventory', 'Inventory', nHolds], ['sheets', 'Rate sheets', S.sheets.filter(function (x) { return x.status === 'failed'; }).length], ['mail', 'Sent emails', 0]];
+    var main = S.tab === 'requests' ? vRequests() : S.tab === 'schedule' ? vSchedule() : S.tab === 'capacity' ? vCapacity() : S.tab === 'inventory' ? vInventory() : S.tab === 'sheets' ? vSheets() : vMail();
     return '<header class="site-header"><div class="container"><a class="brand" href="./" aria-label="Schedule Manager"><img class="brand-logo logo-on-light" src="' + BASE + 'assets/img/logo-full.png" alt="CodeBlue Technology Express" width="137" height="50"><img class="brand-logo logo-on-dark" src="' + BASE + 'assets/img/logo-white.png" alt="" width="137" height="50" aria-hidden="true"></a>' +
       '<div class="bar-right"><span class="bar-title">Schedule Manager</span><span class="pill">' + (DEMO ? 'DEMO' : 'LIVE') + '</span><button class="btn btn-ghost btn-sm" data-act="signout">Sign out</button></div></div></header>' +
       (DEMO ? '<div class="demo-bar"><div class="container">' + ic('info') + '<span>Demo mode. Sample requests, nothing is saved and no email is really sent.</span></div></div>' : '') +
@@ -633,6 +672,24 @@
         S.busy = false;
         if (r.ok) { S.modal = null; toast(S.techMode ? 'Saved. Seats now follow their ConnectWise calendars.' : 'No technicians chosen. The manual number per day applies.'); }
         else if (S.signedIn) { TM2.err = r.error; render(); }
+      });
+      return;
+    }
+    if (act === 'newrs') { S.modal = { kind: 'rs', id: 'new', sender: 'Walk-in', location: 'Warsaw', acct: 'Commercial', counter: false, email: '', err: '' }; render(); return; }
+    if (act === 'rsresend' || act === 'rsvoid' || act === 'rsretry') {
+      var sh = S.sheets.filter(function (x) { return x.id === id; })[0]; if (!sh || S.busy) { return; }
+      if (act === 'rsvoid' && !window.confirm('Cancel this rate sheet? The customer\'s link will stop working.')) { return; }
+      if (DEMO) {
+        if (act === 'rsresend') { toast('Demo: email re-sent to ' + sh.email + '.'); }
+        else if (act === 'rsvoid') { sh.status = 'void'; sh.link = null; render(); toast('Rate sheet cancelled.'); }
+        else { sh.status = 'signed'; sh.fail = null; sh.cwCompany = 40211; sh.cwStatus = 'Active'; render(); toast('Added to ConnectWise as Active.'); }
+        return;
+      }
+      S.busy = true; render();
+      post({ action: act === 'rsresend' ? 'rs_resend' : act === 'rsvoid' ? 'rs_void' : 'rs_retry', id: id }).then(function (r) {
+        S.busy = false;
+        if (!r.ok) { toast(r.error); load(true); return; }
+        toast(act === 'rsresend' ? 'Email sent again.' : act === 'rsvoid' ? 'Rate sheet cancelled.' : S.warning || 'Added to ConnectWise as Active.');
       });
       return;
     }
@@ -723,6 +780,7 @@
       return;
     }
     if (t.getAttribute('data-techid')) { S.modal.sel[t.getAttribute('data-techid')] = t.checked; var cnt = $('.modal-actions .modal-sub'); if (cnt) { cnt.textContent = Object.keys(S.modal.sel).filter(function (k) { return S.modal.sel[k]; }).length + ' selected'; } return; }
+    if (t.getAttribute('data-rs')) { var rk = t.getAttribute('data-rs'); S.modal[rk] = t.type === 'checkbox' ? t.checked : t.value; if (rk === 'email') { return; } S.modal.err = ''; render(); return; }
     if (t.getAttribute('data-modal') === 'tech') { S.modal.tech = t.value ? +t.value : null; return; }
     if (t.getAttribute('data-bind') === 'techQ') { return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
@@ -732,6 +790,7 @@
   });
   document.addEventListener('input', function (e) {
     var t = e.target;
+    if (t.getAttribute('data-rs') === 'email') { S.modal.email = t.value; return; }
     if (t.getAttribute('data-bind') === 'techQ') { S.modal.q = t.value; render(); var tq = $('#tech-q'); if (tq) { tq.focus(); tq.setSelectionRange(tq.value.length, tq.value.length); } return; }
     if (t.getAttribute('data-bind') === 'invQ') { S.invQ = t.value; render(); var q = $('#inv-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
@@ -740,6 +799,25 @@
     }
   });
   document.addEventListener('submit', function (e) {
+    if (e.target.id === 'rs-form') {
+      e.preventDefault();
+      var R = S.modal, kind = R.acct || 'Commercial';
+      if (S.busy) { return; }
+      if (!R.counter && !/^\S+@\S+\.\S+$/.test((R.email || '').trim())) { R.err = 'Enter the customer\'s email address.'; render(); return; }
+      if (DEMO) {
+        var fake = { id: 'S' + Date.now(), email: R.counter ? '' : R.email.trim(), sender: R.sender, sentBy: 'demo', location: R.location, kind: kind, rate: S.rsRates[R.location], status: 'sent', fail: null, name: '', business: '', phone: '', cwCompany: null, cwStatus: null, link: '../rate-sheet/?t=demo', sent: Date.now() };
+        S.sheets.unshift(fake); S.modal = null; render(); toast(R.counter ? 'Demo: the form would open on this device.' : 'Demo: rate sheet emailed to ' + fake.email + '.'); return;
+      }
+      S.busy = true; render();
+      var win = R.counter ? window.open('', '_blank') : null;   // opened now so the browser allows it, pointed at the form below
+      post({ action: 'rs_send', email: R.email || '', sender: R.sender, location: R.location, kind: kind, counter: !!R.counter }).then(function (r) {
+        S.busy = false;
+        if (!r.ok) { if (win) { win.close(); } if (S.signedIn && S.modal === R) { R.err = r.error; render(); } return; }
+        S.modal = null; render(); S.tab = 'sheets'; render();
+        if (win && r.json.rsLink) { win.location.href = r.json.rsLink; toast('Rate sheet opened for the customer.'); } else { toast('Rate sheet emailed to ' + R.email.trim() + '.'); }
+      });
+      return;
+    }
     if (e.target.id === 'item-form') {
       e.preventDefault();
       var M2 = S.modal, d = M2.draft, price = parseFloat(d.price), qty = parseInt(d.qty, 10), er = '';

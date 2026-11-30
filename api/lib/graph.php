@@ -56,8 +56,8 @@ function te_graph_token(): string
     return $j['access_token'];
 }
 
-/** Sends a plain-text email from the shared mailbox. Throws on any failure. */
-function te_send_mail(string $to, string $toName, string $subject, string $body): void
+/** Sends an email (plain text, or HTML when $html) from the shared mailbox. Throws on any failure. */
+function te_send_mail(string $to, string $toName, string $subject, string $body, bool $html = false): void
 {
     $sender = (string) te_cfg('mail_sender');
     if ($sender === '') { throw new RuntimeException('No sender mailbox is configured.'); }
@@ -65,7 +65,7 @@ function te_send_mail(string $to, string $toName, string $subject, string $body)
     $payload = json_encode([
         'message' => [
             'subject' => $subject,
-            'body' => ['contentType' => 'Text', 'content' => $body],
+            'body' => ['contentType' => $html ? 'HTML' : 'Text', 'content' => $body],
             'toRecipients' => [['emailAddress' => ['address' => $to, 'name' => $toName]]],
         ],
         'saveToSentItems' => true,

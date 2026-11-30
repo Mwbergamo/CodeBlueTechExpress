@@ -745,6 +745,25 @@ def render_manage():
             '<script src="../assets/config.js"></script>\n<script src="../assets/inventory-sample.js"></script>\n<script src="../assets/manager.js"></script>\n</body>\n</html>\n').replace('../assets/img', '../assets/img')
 
 
+RS_HEAD = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Rate Sheet | CodeBlue Tech Express</title>
+%(icons)s
+%(fonts)s
+<link rel="stylesheet" href="../assets/styles.css">
+<link rel="stylesheet" href="../assets/ratesheet.css">
+</head>"""
+
+
+def render_ratesheet():
+    h = RS_HEAD % {"icons": ICON_LINKS.replace('href="assets', 'href="../assets'), "fonts": FONTS}
+    return (h + '\n<body class="rs">\n<div id="rs"></div>\n<script src="../assets/config.js"></script>\n<script src="../assets/ratesheet.js"></script>\n</body>\n</html>\n')
+
+
 def build_manager_preview():
     css = open(os.path.join(ROOT, "assets/styles.css"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "assets/manager.css"), encoding="utf-8").read()
     js = open(os.path.join(ROOT, "assets/inventory-sample.js"), encoding="utf-8").read() + "\n" + open(os.path.join(ROOT, "assets/manager.js"), encoding="utf-8").read()
@@ -762,7 +781,7 @@ def build_sitemap():
     urls = ["index.html"] + [h for _, h in NAV]
     items = "".join("  <url><loc>%s/%s</loc></url>\n" % (SITE, "" if u == "index.html" else u) for u in urls)
     write("sitemap.xml", '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n%s</urlset>\n' % items)
-    write("robots.txt", "User-agent: *\nAllow: /\nDisallow: /register/\nDisallow: /ratesheet/\nDisallow: /auth/\nDisallow: /manage/\nDisallow: /api/\nSitemap: %s/sitemap.xml\n" % SITE)
+    write("robots.txt", "User-agent: *\nAllow: /\nDisallow: /register/\nDisallow: /ratesheet/\nDisallow: /rate-sheet/\nDisallow: /auth/\nDisallow: /manage/\nDisallow: /api/\nSitemap: %s/sitemap.xml\n" % SITE)
 
 
 def main():
@@ -771,6 +790,8 @@ def main():
         print("wrote", PAGES[key]["file"])
     write("manage/index.html", render_manage())
     print("wrote manage/index.html")
+    write("rate-sheet/index.html", render_ratesheet())
+    print("wrote rate-sheet/index.html")
     build_sitemap()
     if "--preview" in sys.argv:
         build_preview()

@@ -115,3 +115,13 @@ In the console, Capacity > Technicians on Express > Choose technicians lists the
 `python3 tests/run_tests.py` starts the API with a mock Microsoft server and checks
 booking rules, capacity, staff actions, email handling and sign-in hardening.
 Needs `php` with `curl` and `pdo_sqlite`.
+
+## Rate sheets (Schedule Manager > Rate sheets)
+
+Staff send a customer a rate sheet from the console. "Sent by" defaults to **Walk-in**, so no sales rep has to be selected; the customer is emailed the link (or, with "Customer is at the counter", the form opens on the device). The customer reviews the rate, fills in their details, accepts the terms and signs. There is no payment-on-file step.
+
+A successful signature creates the **company** (status Active, checked after creation and corrected if ConnectWise changed it) and the **contact** in ConnectWise, then emails express@ and, if the customer asked, sends them a copy. If ConnectWise refuses, the customer still sees success, the sheet shows "ConnectWise needs a retry" in the console, and the team gets an ACTION NEEDED email. Retry never makes a second company.
+
+ConnectWise needs read/write on Company > Companies, Contacts and Company Status (read), plus Territories (read). Optional `config.php` keys: `rs_reps` (sender names), `rs_rates` (`['Warsaw'=>173.25,'Richmond'=>180]`), `rs_territory_id` (default 45), `rs_territories`, `rs_team_member` (default 202), `rs_terms_field_id` (default 34, set 0 to skip), `site_base`.
+
+Deploy: add `rate-sheet` to the folders copied in `.cpanel.yml`. The older `/ratesheet/` folder is not used by this feature.

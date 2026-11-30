@@ -4,11 +4,13 @@ require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/graph.php';
 require __DIR__ . '/lib/connectwise.php';
 require __DIR__ . '/lib/roster.php';
+require __DIR__ . '/lib/ratesheet.php';
 
 /*
  * Staff API for the Schedule Manager (Microsoft 365 sign-in required).
  *   GET  ?action=state  -> everything the console shows, plus a CSRF token
  *   POST {action:...}   -> confirm | reschedule | deny | ask | finish | capacity | defaultcap | signout
+ *                          rs_send | rs_resend | rs_retry | rs_void (rate sheets)
  *                          saveitem | removeitem | addphoto | delphoto | mainphoto | pickup | release (inventory and pickup holds)
  * Customer emails are written by the technician in the console, but the
  * recipient is ALWAYS the address on the request, never taken from the browser.
@@ -63,6 +65,13 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
                     'phone' => $r['phone'], 'address' => $r['address'], 'status' => $r['status'],
                     'created' => (int) $r['created'], 'expires' => (int) $r['expires']];
     }
+    $sheets = [];
+    foreach ($db->query('SELECT * FROM ratesheets ORDER BY id DESC LIMIT 300') as $r) {
+        $sheets[] = ['id' => 'S' . $r['id'], 'email' => $r['cust_email'] ?: $r['email'], 'sender' => $r['sender'], 'sentBy' => $r['sent_by'], 'location' => $r['location'], 'kind' => $r['kind'],
+                     'rate' => (float) $r['rate'], 'status' => $r['status'], 'fail' => $r['fail_reason'], 'name' => trim(($r['first_name'] ?? '') . ' ' . ($r['last_name'] ?? '')),
+                     'business' => $r['business_name'], 'phone' => $r['phone'], 'cwCompany' => $r['cw_company'] !== null ? (int) $r['cw_company'] : null, 'cwStatus' => $r['cw_status'],
+                     'link' => in_array($r['status'], ['sent', 'signing'], true) ? te_rs_link($r['token']) : null, 'sent' => (int) $r['sent_at'], 'signed' => $r['signed_at'] !== null ? (int) $r['signed_at'] * 1000 : null];
+    }
     $tech = te_cw_enabled() ? te_roster($db) : [];
     $hourCap = $tech ? te_hour_caps($db) : [];
     te_session();
@@ -70,7 +79,7 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
             'appts' => array_values($appts), 'capacity' => (object) $cap, 'defaultCap' => te_default_cap($db), 'outbox' => $out,
             'techs' => array_map(fn($id, $n) => ['id' => $id, 'name' => $n], array_keys($tech), array_values($tech)),
             'techMode' => $tech && $hourCap, 'hourCap' => (object) $hourCap, 'techWarning' => te_setting($db, 'cw_busy_err') ?: null,
-            'cwOn' => te_cw_enabled(), 'cwWarning' => te_setting($db, 'cw_warning') ?: null, 'warning' => $warning];
+            'sheets' => $sheets, 'rsReps' => te_rs_reps(), 'rsRates' => ['Warsaw' => te_rs_rate('Warsaw'), 'Richmond' => te_rs_rate('Richmond')], 'cwOn' => te_cw_enabled(), 'cwWarning' => te_setting($db, 'cw_warning') ?: null, 'warning' => $warning];
 }
 
 function te_appt(PDO $db, $id): array
@@ -233,6 +242,57 @@ function te_item(PDO $db, $id): array
     $r = $s->fetch();
     if (!$r) { te_fail(404, 'That item no longer exists.'); }
     return $r;
+}
+
+if ($act === 'rs_send') {
+    $email = strtolower(te_clean((string) ($in['email'] ?? ''), 120));
+    $counter = !empty($in['counter']);                       // customer fills the form on this device; nothing is emailed
+    $loc = (string) ($in['location'] ?? ''); $kind = (string) ($in['kind'] ?? '');
+    $sender = te_clean((string) ($in['sender'] ?? ''), 60);
+    if (!in_array($loc, TE_RS_LOCATIONS, true) || !in_array($kind, TE_RS_KINDS, true)) { te_fail(400, 'Pick a location and an account type.'); }
+    if ($sender === '' || !in_array($sender, te_rs_reps(), true)) { $sender = TE_RS_WALKIN; }
+    if (!$counter && !filter_var($email, FILTER_VALIDATE_EMAIL)) { te_fail(400, 'Enter the customer\'s email address.'); }
+    $token = rtrim(strtr(base64_encode(random_bytes(24)), '+/', '-_'), '=');
+    $rate = te_rs_rate($loc);
+    $db->prepare('INSERT INTO ratesheets (token,email,sender,sent_by,location,kind,rate,status,sent_at) VALUES (?,?,?,?,?,?,?,?,?)')
+       ->execute([$token, $counter ? '' : $email, $sender, $user['email'], $loc, $kind, $rate, 'sent', time()]);
+    $link = te_rs_link($token);
+    $warn = null;
+    if (!$counter) {
+        try { te_send_mail($email, '', 'Your CodeBlue Technology Express rate sheet', te_rs_email_html($loc, $rate, $link), true); }
+        catch (Throwable $e) {
+            error_log('te rs mail: ' . $e->getMessage());
+            $db->prepare("UPDATE ratesheets SET status='void', fail_reason=? WHERE token=?")->execute(['Email not delivered: ' . substr($e->getMessage(), 0, 200), $token]);
+            te_fail(502, 'The email could not be sent, so no rate sheet was created. ' . $e->getMessage());
+        }
+    }
+    $st = te_state($db, $user);
+    $st['rsLink'] = $link;
+    te_json($st);
+}
+
+if (in_array($act, ['rs_resend', 'rs_retry', 'rs_void'], true)) {
+    $q = $db->prepare('SELECT * FROM ratesheets WHERE id=?'); $q->execute([(int) ltrim((string) ($in['id'] ?? ''), 'S')]);
+    $sh = $q->fetch();
+    if (!$sh) { te_fail(404, 'That rate sheet no longer exists.'); }
+    if ($act === 'rs_resend') {
+        if ($sh['status'] !== 'sent') { te_fail(409, 'That rate sheet is no longer waiting for the customer.'); }
+        $to = strtolower(te_clean((string) ($in['email'] ?? $sh['email']), 120));
+        if (!filter_var($to, FILTER_VALIDATE_EMAIL)) { te_fail(400, 'Enter the customer\'s email address.'); }
+        try { te_send_mail($to, '', 'Your CodeBlue Technology Express rate sheet', te_rs_email_html($sh['location'], (float) $sh['rate'], te_rs_link($sh['token'])), true); }
+        catch (Throwable $e) { error_log('te rs mail: ' . $e->getMessage()); te_fail(502, 'The email could not be sent. ' . $e->getMessage()); }
+        $db->prepare('UPDATE ratesheets SET email=?, resent_at=? WHERE id=?')->execute([$to, time(), (int) $sh['id']]);
+    } elseif ($act === 'rs_retry') {
+        if ($sh['status'] !== 'failed') { te_fail(409, 'That rate sheet does not need a retry.'); }
+        if (!te_rs_finish($db, (int) $sh['id'])) {
+            $q->execute([(int) $sh['id']]); $now = $q->fetch();
+            te_json(te_state($db, $user, 'ConnectWise still could not finish this one: ' . $now['fail_reason']));
+        }
+    } else {
+        if ($sh['status'] !== 'sent') { te_fail(409, 'Only a rate sheet still waiting for the customer can be cancelled.'); }
+        $db->prepare("UPDATE ratesheets SET status='void' WHERE id=?")->execute([(int) $sh['id']]);
+    }
+    te_json(te_state($db, $user));
 }
 
 if ($act === 'saveitem') {
