@@ -169,7 +169,7 @@ function te_rs_territory(string $location): int
  */
 function te_rs_create_cw(PDO $db, array $r): array
 {
-    if (!te_cw_enabled()) { throw new RuntimeException('ConnectWise is not connected on this server.'); }
+    if (!te_cw_enabled()) { throw new RuntimeException('ConnectWise is not connected on this server: ' . te_cw_why()); }
     $id = (int) $r['id'];
     $name = trim($r['first_name'] . ' ' . $r['last_name']);   // the customer's name is the company name
     $active = te_rs_active_id($db);

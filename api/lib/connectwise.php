@@ -24,6 +24,16 @@ function te_cw_cfg(): ?array
     return $c;
 }
 
+/** Why ConnectWise counts as not connected, in words ("no 'cw' block" or the keys that are empty). */
+function te_cw_why(): string
+{
+    $c = te_cfg('cw', null);
+    if (!is_array($c)) { return "config.php has no 'cw' block (or the file could not be read)."; }
+    $m = [];
+    foreach (['company_id', 'public_key', 'private_key', 'client_id', 'board'] as $k) { if (empty($c[$k])) { $m[] = $k; } }
+    return $m ? "the 'cw' block is missing or empty: " . implode(', ', $m) . '.' : '';
+}
+
 function te_cw_enabled(): bool { return te_cw_cfg() !== null; }
 
 function te_cw_phrase(): string { return (string) (te_cw_cfg()['phrase'] ?? 'Express Scheduling Request'); }
