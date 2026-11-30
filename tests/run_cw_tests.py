@@ -320,6 +320,20 @@ try:
     pat = [v for v in companies()['companies'].values() if v['name'] == 'Pat Lee']
     check('residential account is named for the person and is Active', c == 200 and pat and pat[0]['status']['name'] == 'Active', (c, js))
 
+    c, js, _ = act({'action': 'rs_send', 'sender': 'Walk-in', 'location': 'Richmond', 'kind': 'Residential', 'counter': True})
+    tk = _re.search(r't=([A-Za-z0-9_-]+)', js['rsLink']).group(1)
+    call(pub, 'POST', '/api/ratesheet.php', sheet_form(tk, first_name='Rich', last_name='Mond', email='rm@example.com'))
+    rm = [v for v in companies()['companies'].values() if v['name'] == 'Rich Mond']
+    check('a Richmond-rate sheet also starts in the Warsaw territory', rm and rm[0]['territory']['id'] == 52, rm)
+
+    sid_ = [x for x in state()['sheets'] if x['name'] == 'Jo Marlow'][0]['id']
+    c, raw, _ = call(staff, 'GET', '/api/ratesheet-record.php?id=' + sid_)
+    raw = raw if isinstance(raw, str) else raw.decode()
+    check('staff can open the signed record with terms, signature and name', c == 200 and 'Accepted terms record' in raw and 'Jo Marlow' in raw and 'data:image/png;base64' in raw and 'Terms accepted' in raw, c)
+    c, raw, _ = call(pub, 'GET', '/api/ratesheet-record.php?id=' + sid_)
+    raw = raw if isinstance(raw, str) else raw.decode()
+    check('the record is not open to the public', c == 401 and 'Jo Marlow' not in raw, c)
+
     # a name already used in ConnectWise gets a numbered identifier instead of failing
     c, js, _ = act({'action': 'rs_send', 'email': 'pat2@example.com', 'sender': 'Casey Mayes', 'location': 'Warsaw', 'kind': 'Residential'})
     tok3 = _re.search(r't=([A-Za-z0-9_-]+)', mails()[-1]['req']['message']['body']['content']).group(1)

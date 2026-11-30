@@ -454,13 +454,14 @@
   function vSheets() {
     var rows = S.sheets.map(function (x) {
       var who = x.business || x.name || x.email || 'Walk-in customer', chip = x.status === 'signed' ? 'chip-confirmed' : x.status === 'failed' ? 'chip-warn' : x.status === 'void' ? 'chip-denied' : 'chip-pending';
-      var acts = '';
+      var rec = BASE + 'api/ratesheet-record.php?id=' + encodeURIComponent(x.id);
+      var acts = DEMO || x.status === 'void' ? '' : '<a class="btn btn-ghost btn-sm" href="' + rec + '" target="_blank" rel="noopener">' + (x.status === 'sent' ? 'View record' : 'Signed copy (PDF)') + '</a>';
       if (x.status === 'sent') {
-        acts = (x.link ? '<a class="btn btn-ghost btn-sm" href="' + esc(x.link) + '" target="_blank" rel="noopener">Open form</a>' : '') +
+        acts += (x.link ? '<a class="btn btn-ghost btn-sm" href="' + esc(x.link) + '" target="_blank" rel="noopener">Open form</a>' : '') +
           (x.email ? '<button class="btn btn-ghost btn-sm" data-act="rsresend" data-id="' + x.id + '">Resend email</button>' : '') +
           '<button class="btn btn-danger btn-sm" data-act="rsvoid" data-id="' + x.id + '">Cancel</button>';
-      } else if (x.status === 'failed') { acts = '<button class="btn btn-primary btn-sm" data-act="rsretry" data-id="' + x.id + '">Retry ConnectWise</button>'; }
-      return '<article class="mail" style="padding:14px 16px;display:grid;gap:6px"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><strong>' + esc(who) + '</strong><span class="chip ' + chip + '">' + RS_LABEL[x.status] + '</span></div>' +
+      } else if (x.status === 'failed') { acts += '<button class="btn btn-primary btn-sm" data-act="rsretry" data-id="' + x.id + '">Retry ConnectWise</button>'; }
+      return '<article class="mail" style="padding:14px 16px;display:grid;gap:6px"><div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between"><strong>' + (DEMO || x.status === 'void' ? esc(who) : '<a href="' + rec + '" target="_blank" rel="noopener" style="color:inherit">' + esc(who) + '</a>') + '</strong><span class="chip ' + chip + '">' + RS_LABEL[x.status] + '</span></div>' +
         '<div class="to">' + esc(x.location) + ' ' + esc(x.kind) + ', ' + money.format(x.rate) + '/hr' + (x.email ? ' | ' + esc(x.email) : '') + (x.phone ? ' | ' + esc(x.phone) : '') + ' | sent by ' + esc(x.sender) + ' on ' + when(x.sent * (x.sent < 1e12 ? 1000 : 1)) + '</div>' +
         (x.cwCompany ? '<div class="to">ConnectWise company #' + x.cwCompany + (x.cwStatus ? ', status ' + esc(x.cwStatus) : '') + '</div>' : '') +
         (x.fail ? '<p class="seatnote bad">' + esc(x.fail) + '</p>' : '') + (acts ? '<div style="display:flex;flex-wrap:wrap;gap:8px">' + acts + '</div>' : '') + '</article>';

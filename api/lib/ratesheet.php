@@ -151,13 +151,13 @@ function te_rs_active_id(PDO $db): int
     return $id;
 }
 
-/** The ConnectWise territory named for the rate location ("Warsaw" or "Richmond"); falls back to rs_territory_id. */
-function te_rs_territory(string $location): int
+/** Every Express rate sheet starts in the "Warsaw" territory (config 'rs_territory_name' changes the name). */
+function te_rs_territory(): int
 {
-    $map = te_cfg('rs_territories', []);                 // optional: ['Warsaw' => 'exact search text in the territory name']
-    $text = is_array($map) && isset($map[$location]) && is_string($map[$location]) ? $map[$location] : $location;
+    $text = (string) te_cfg('rs_territory_name', 'Warsaw');
     try {
         $rows = te_cw_call('GET', '/company/territories?fields=' . rawurlencode('id,name') . '&conditions=' . rawurlencode('name like "%' . str_replace('"', '', $text) . '%"'));
+        foreach ($rows as $r) { if (isset($r['id']) && strcasecmp((string) ($r['name'] ?? ''), $text) === 0) { return (int) $r['id']; } }
         if (isset($rows[0]['id'])) { return (int) $rows[0]['id']; }
     } catch (Throwable $e) { error_log('te rs territory: ' . $e->getMessage()); }
     return (int) te_cfg('rs_territory_id', 45);
@@ -178,7 +178,7 @@ function te_rs_create_cw(PDO $db, array $r): array
     if (!$company) {
         $body = [
             'identifier' => te_rs_account_id($name), 'name' => $name, 'country' => ['id' => 1], 'status' => ['id' => $active],
-            'site' => ['name' => 'Main'], 'territory' => ['id' => te_rs_territory((string) $r['location'])],
+            'site' => ['name' => 'Main'], 'territory' => ['id' => te_rs_territory()],
             'accountNumber' => te_rs_account_id($name), 'dateAcquired' => gmdate('Y-m-d\T00:00:00\Z'),
             'addressLine1' => $r['addr1'], 'city' => $r['city'], 'state' => te_rs_state((string) $r['state']), 'zip' => $r['zip'],
         ];
