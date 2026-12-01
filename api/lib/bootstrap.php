@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS ratesheets (
   sent_at INTEGER NOT NULL, resent_at INTEGER, submitted_at INTEGER
 );
 CREATE TABLE IF NOT EXISTS ratelimit_rs (ip TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS ratelimit_contact (ip TEXT NOT NULL, at INTEGER NOT NULL);
 SQL);
     // Columns added after the first release (safe to run on every request).
     $have = array_column($db->query('PRAGMA table_info(appointments)')->fetchAll(), 'name');

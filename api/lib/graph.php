@@ -57,19 +57,18 @@ function te_graph_token(): string
 }
 
 /** Sends an email (plain text, or HTML when $html) from the shared mailbox. Throws on any failure. */
-function te_send_mail(string $to, string $toName, string $subject, string $body, bool $html = false): void
+function te_send_mail(string $to, string $toName, string $subject, string $body, bool $html = false, string $replyTo = ''): void
 {
     $sender = (string) te_cfg('mail_sender');
     if ($sender === '') { throw new RuntimeException('No sender mailbox is configured.'); }
     $subject = trim(preg_replace('/[\r\n]+/', ' ', $subject));
-    $payload = json_encode([
-        'message' => [
+    $msg = [
             'subject' => $subject,
             'body' => ['contentType' => $html ? 'HTML' : 'Text', 'content' => $body],
             'toRecipients' => [['emailAddress' => ['address' => $to, 'name' => $toName]]],
-        ],
-        'saveToSentItems' => true,
-    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    ];
+    if ($replyTo !== '' && filter_var($replyTo, FILTER_VALIDATE_EMAIL)) { $msg['replyTo'] = [['emailAddress' => ['address' => $replyTo]]]; }
+    $payload = json_encode(['message' => $msg, 'saveToSentItems' => true], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     [$code, $res] = te_http('POST', te_graph_base() . '/v1.0/users/' . rawurlencode($sender) . '/sendMail',
         ['Authorization: Bearer ' . te_graph_token(), 'Content-Type: application/json'], $payload);
     if ($code === 401) {                       // token revoked early: drop cache and retry once

@@ -88,6 +88,20 @@ try:
     check('second seat accepted', c == 200, (c, js))
     c, js, _ = call(pub, 'POST', '/api/appointments.php', dict(good, email='c@example.com', name='Third'))
     check('third request refused (hour full)', c == 409, (c, js))
+    # contact form
+    cf = dict(firstName='Ann', lastName='Lee', business='Lee Co', phone='(804) 555-0111', email='ann@example.com', reason='Need a quote.')
+    n0 = len(mails())
+    c, js, _ = call(pub, 'POST', '/api/contact.php', cf)
+    m = mails()[-1]['req']['message'] if len(mails()) > n0 else {}
+    check('contact form emails Express@ with Reply-To the customer', c == 200 and len(mails()) == n0 + 1
+          and m['toRecipients'][0]['emailAddress']['address'] == 'express@codebluetechnology.com'
+          and m['replyTo'][0]['emailAddress']['address'] == 'ann@example.com' and 'Need a quote.' in m['body']['content'] and 'Lee Co' in m['body']['content'], (c, js, m))
+    c, js, _ = call(pub, 'POST', '/api/contact.php', dict(cf, email='nope'))
+    check('contact form rejects a bad email', c == 400 and len(mails()) == n0 + 1, (c, js))
+    c, js, _ = call(pub, 'POST', '/api/contact.php', dict(cf, reason=''))
+    check('contact form rejects an empty message', c == 400, (c, js))
+    c, js, _ = call(pub, 'POST', '/api/contact.php', cf, headers={'Origin': 'https://evil.example'})
+    check('contact form rejects other origins', c in (400, 403), (c, js))
     c, js, _ = call(pub, 'GET', f'/api/availability.php?from={d1}&to={d3}')
     check('full hour shows as unavailable', js == [s1], js)
     c, js, _ = call(pub, 'GET', '/api/manager.php')

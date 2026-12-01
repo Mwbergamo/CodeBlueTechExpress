@@ -469,7 +469,7 @@
         form.hidden = true; sent.hidden = false; sent.focus();
       }).catch(function () {
         status.className = 'form-status error';
-        status.textContent = 'That did not send. Please call (804) 456-4500 or email hello@codebluetechnology.com.';
+        status.textContent = 'That did not send. Please call (804) 456-4500 or email express@codebluetechnology.com.';
       }).then(function () { btn.disabled = false; });
     });
     $('#ct-again').addEventListener('click', function () {

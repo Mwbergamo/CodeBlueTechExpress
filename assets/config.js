@@ -14,7 +14,7 @@ window.TE_CONFIG = {
   // POST JSON { start, reason, name, address, phone, email } -> { ok: true }
   appointmentUrl: '/api/appointments.php',
   // POST JSON { firstName, lastName, business, phone, email, reason } -> { ok: true }
-  contactUrl: null,
+  contactUrl: '/api/contact.php',
   // Schedule Manager (staff console). Leave null for the demo console.
   // GET -> state JSON; POST -> actions. Needs ~/te-private/config.php on the server.
   managerUrl: '/api/manager.php',
