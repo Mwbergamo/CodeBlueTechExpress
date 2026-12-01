@@ -31,7 +31,12 @@ function te_state(PDO $db, array $user, ?string $warning = null): array
         ];
         if (te_cw_enabled()) {
             $a['sr'] = $r['cw_ticket'] !== null ? (int) $r['cw_ticket'] : null;
-            $a['cwWait'] = $r['cw_ticket'] === null && in_array($r['status'], TE_ACTIVE, true);
+            $a['cwCompany'] = $r['cw_company'] !== null ? (int) $r['cw_company'] : null;
+            if (in_array($r['status'], ['pending', 'asked'], true)) {
+                $a['acct'] = te_appt_acct($db, $r);
+                $a['ticketText'] = te_cw_ticket_text($r);
+                $a['ticketSummary'] = te_cw_summary($r);
+            }
         }
         if ($r['tech_id'] !== null) { $a['tech'] = ['id' => (int) $r['tech_id'], 'name' => (string) $r['tech_name'], 'onCalendar' => $r['sched_entry'] !== null]; }
         if ($r['ended_at'] !== null) { $a['endedAt'] = (int) $r['ended_at']; }
@@ -125,7 +130,6 @@ function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $use
     $job = ['notes' => []];
     if ($act === 'confirm') {
         $job['status'] = (string) ($c['status_scheduled'] ?? 'Scheduled');
-        $job['account'] = true;
         if (!empty($row['tech_id'])) { $job['entry'] = te_entry_for($row); }
         $job['notes'][] = ($row['tech_name'] ? 'Assigned to ' . $row['tech_name'] . '. ' : '') . 'Approved by ' . $who . ' in the Schedule Manager for ' . te_when($row['day'], (int) $row['hour']) . '. Confirmation emailed to the customer.';
     } elseif ($act === 'deny') {
@@ -388,6 +392,17 @@ if ($act === 'release') {
 
 $a = te_appt($db, $in['id'] ?? '');
 $id = (int) $a['id'];
+
+if ($act === 'cw_company') {                              // step 1 of approving: the customer in ConnectWise
+    if (!te_cw_enabled()) { te_fail(409, 'ConnectWise is not connected yet. ' . te_cw_why()); }
+    if (!in_array($a['status'], ['pending', 'asked'], true)) { te_fail(409, 'That request was already handled.'); }
+    $acct = is_array($in['acct'] ?? null) ? $in['acct'] : [];
+    if (empty($a['cw_company'])) {
+        try { te_appt_make_account($db, $a, $acct); }
+        catch (Throwable $e) { error_log('te account: ' . $e->getMessage()); te_fail(502, 'ConnectWise could not create the customer. ' . $e->getMessage()); }
+    }
+    te_json(te_state($db, $user));
+}
 $open = in_array($a['status'], ['pending', 'asked'], true);
 
 if ($act === 'finish') {
@@ -401,7 +416,7 @@ if (!in_array($act, ['confirm', 'deny', 'reschedule'], true)) { te_fail(400, 'Un
 
 if ($act === 'confirm') {
     if (!$open) { te_fail(409, 'That request was already handled.'); }
-    if (te_cw_enabled() && empty($a['cw_ticket'])) { te_fail(409, 'This request is not in ConnectWise yet, so it cannot be approved. It retries automatically; try again in a minute.'); }
+    if (te_cw_enabled() && empty($a['cw_company'])) { te_fail(409, 'Create the customer in ConnectWise first (step 1 of the approval).'); }
     $techPick = null;
     if (te_roster_on($db) && ($free = te_free_techs($db, $a['day'], (int) $a['hour'], $id, true)) !== null) {
         $tid = (int) ($in['tech'] ?? 0);
@@ -420,6 +435,18 @@ if ($act === 'reschedule') {
         $free = te_free_techs($db, $nd, $nh, $id, true);
         if ($free !== null && !isset($free[(int) $a['tech_id']])) { te_fail(409, $a['tech_name'] . ' is not free at ' . te_when($nd, $nh) . ' in ConnectWise. Pick another time.'); }
     }
+}
+
+if ($act === 'confirm' && te_cw_enabled() && empty($a['cw_ticket'])) {
+    // Step 2: the service ticket, under the company created in step 1. Saved at once so a retry never makes a second one.
+    try {
+        $tk = te_cw_create_ticket($a, (int) $a['cw_company'], (int) $a['cw_contact'], (string) ($in['ticket_summary'] ?? ''), (string) ($in['ticket_text'] ?? ''));
+    } catch (Throwable $e) {
+        error_log('te ticket: ' . $e->getMessage());
+        te_fail(502, 'The ConnectWise ticket could not be created, so nothing was changed. ' . $e->getMessage());
+    }
+    $db->prepare('UPDATE appointments SET cw_ticket=?, cw_error=NULL WHERE id=?')->execute([$tk, $id]);
+    $a['cw_ticket'] = $tk;
 }
 
 $kind = $act;

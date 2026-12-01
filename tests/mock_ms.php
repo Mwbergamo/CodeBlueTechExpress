@@ -85,7 +85,7 @@ if (preg_match('#^/v4_6_release/apis/3\.0(/.*)$#', $path, $m)) {
         echo json_encode(array_map(fn($id, $n) => ['id' => $id, 'name' => $n], array_keys($statuses), $statuses)); exit;
     }
     if ($method === 'POST' && $api === '/service/tickets') {
-        if (($body['board']['id'] ?? 0) !== 7 || ($body['company']['identifier'] ?? '') !== 'TechExpress' || empty($body['summary'])) {
+        if (($body['board']['id'] ?? 0) !== 7 || empty($body['company']['id']) || empty($body['summary'])) {
             http_response_code(400); echo json_encode(['code' => 'InvalidObject', 'message' => 'bad ticket (mock)']); exit;
         }
         $id = 50100 + count($tickets);

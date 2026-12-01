@@ -58,8 +58,8 @@ try {
     te_fail(500, 'We could not save that request.');
 }
 
-// Tell the team. With ConnectWise on: open the ticket, then email "SR#<n> - Express
-// Scheduling Request" to express@. Either way the request is already saved.
+// Tell the team (notify_to in config.php, if set). No ConnectWise ticket or company is made here:
+// that happens when the request is approved in the Schedule Manager. The request is already saved.
 $q = $db->prepare('SELECT * FROM appointments WHERE id=?');
 $q->execute([$id]);
 $row = $q->fetch();
@@ -67,21 +67,7 @@ $when = te_when($day, $hour);
 $details = "When: $when\nName: $name\nPhone: $phone\nEmail: $email\nAddress: $address\n\nWhat they need:\n$reason\n";
 $host = $_SERVER['HTTP_HOST'] ?? 'codebluetechexpress.com';
 
-if (te_cw_enabled()) {
-    try {
-        te_cw_open_ticket($db, $row);
-    } catch (Throwable $e) {
-        error_log('te ticket: ' . $e->getMessage());
-        $db->prepare('UPDATE appointments SET cw_error=? WHERE id=?')->execute([$e->getMessage(), $id]);
-        $alert = array_filter(array_merge([(string) te_cfg('notice_to', 'express@codebluetechnology.com')], (array) te_cfg('notify_to', [])), 'is_string');
-        foreach (array_unique($alert) as $to) {
-            try {
-                te_send_mail($to, 'CodeBlue Tech Express', 'ACTION: website visit request is not in ConnectWise yet (' . $when . ', ' . $name . ')',
-                    "A visit request was saved, but the ConnectWise ticket could not be created. It will be retried automatically each time the Schedule Manager is opened.\n\nReason: " . $e->getMessage() . "\n\n" . $details . "\nhttps://$host/manage/\n");
-            } catch (Throwable $e2) { error_log('te notify: ' . $e2->getMessage()); }
-        }
-    }
-} else {
+{
     foreach ((array) te_cfg('notify_to', '') as $to) {
         if (!is_string($to) || $to === '') { continue; }
         try {

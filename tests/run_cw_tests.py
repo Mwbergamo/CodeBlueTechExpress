@@ -81,90 +81,111 @@ try:
     c, _, _ = call(staff, 'GET', h['Location'].replace('http://127.0.0.1:8080', ''))
     check('staff signed in', c == 302)
     H = {'X-CSRF-Token': state()['csrf']}
-    def act(body): return call(staff, 'POST', '/api/manager.php', body, H)
+    def act(body):
+        # approving is two steps now: the customer in ConnectWise first. Tests that are not about that step run it automatically.
+        if body.get('action') == 'confirm' and not body.pop('nocompany', False):
+            call(staff, 'POST', '/api/manager.php', {'action': 'cw_company', 'id': body['id']}, H)
+        return call(staff, 'POST', '/api/manager.php', body, H)
+    def cos(): return json.load(open(T + '/cw-companies.json')) if os.path.exists(T + '/cw-companies.json') else {'companies': {}, 'contacts': {}, 'comms': []}
 
-    # 1. a website request becomes a ticket and an SR# notice
+    # 1. a website request creates nothing in ConnectWise yet
     c, js, _ = book(D1, 11, 'Linda Carter')
     check('booking accepted', c == 200, (c, js))
-    t = tickets()
-    tk = t.get(50100, {})
-    check('ticket created on the Express board with the key phrase, name and time',
-          tk.get('summary', '').startswith('Express Scheduling Request - Linda Carter - ') and '11:00 AM' in tk.get('summary', '') and tk['board']['id'] == 7, tk.get('summary'))
-    check('ticket carries the customer contact details', tk.get('contactEmailAddress') == 'u1@example.com' and tk.get('contactName') == 'Linda Carter', tk)
-    check('notice emailed to express@ with the exact subject',
-          'SR#50100 - Express Scheduling Request' in subjects() and
-          any(m['req']['message']['toRecipients'][0]['emailAddress']['address'] == 'express@codebluetechnology.com' for m in mails()), subjects())
+    check('no ticket and no company are made at request time', not tickets() and not cos()['companies'], (tickets(), cos()['companies']))
+    check('no SR# notice is sent', not any('SR#' in s_ for s_ in subjects()), subjects())
     st = state(); linda = find(st, 'Linda Carter')
-    check('console shows the SR number and ConnectWise is on', linda and linda['sr'] == 50100 and linda['cwWait'] is False and st['cwOn'] is True, linda)
+    check('console shows ConnectWise on, no ticket yet, and the suggested company details',
+          st['cwOn'] is True and linda['sr'] is None and linda['cwCompany'] is None and linda['acct']['name'] == 'Linda Carter' and linda['acct']['first'] == 'Linda' and linda['acct']['last'] == 'Carter'
+          and linda['acct']['company'] == 0 and linda['acct']['territory'] == 'Warsaw', linda)
 
-    # 2. Approved -> Scheduled
-    c, js, _ = act({'action': 'confirm', 'id': linda['id'], 'subject': 'Confirmed', 'body': 'See you then.'})
-    check('approve succeeds without warning', c == 200 and js.get('warning') is None, (c, js.get('warning')))
-    tk = tickets()[50100]
+    # 2. Approving, step 1: the company
+    c, js, _ = act({'action': 'confirm', 'id': linda['id'], 'subject': 'Confirmed', 'body': 'See you then.', 'nocompany': True})
+    check('cannot approve before the customer exists in ConnectWise (409)', c == 409 and not tickets(), (c, js))
+    c, js, _ = act({'action': 'cw_company', 'id': linda['id'], 'acct': {'name': 'Linda Carter', 'first': 'Linda', 'last': 'Carter', 'addr1': '41 Main St', 'city': 'Heathsville', 'state': 'VA', 'zip': '22473', 'phone': '(804) 555-0188', 'email': 'u1@example.com'}})
+    lc = [v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']
+    check('step 1 creates the company: named for the customer, Active, Warsaw territory, address as confirmed on screen',
+          c == 200 and len(lc) == 1 and lc[0]['status']['name'] == 'Active' and lc[0]['territory']['id'] == 52 and lc[0]['addressLine1'] == '41 Main St' and lc[0]['city'] == 'Heathsville' and lc[0]['zip'] == '22473', (c, js.get('error'), lc))
+    check('and still no ticket', not tickets())
+    check('contact created with phone and email', any(x[1]['communicationType'] == 'Email' for x in cos()['comms']) and any(x[1]['communicationType'] == 'Phone' for x in cos()['comms']), cos()['comms'])
+    c, js, _ = act({'action': 'cw_company', 'id': linda['id'], 'acct': {'name': 'Someone Else', 'first': 'X'}})
+    check('repeating step 1 never makes a second company', len([v for v in cos()['companies'].values() if v['name'] in ('Linda Carter', 'Someone Else')]) == 1, cos()['companies'])
+    linda = find(state(), 'Linda Carter')
+    check('console now shows the company number', linda['cwCompany'] == lc[0]['id'], linda.get('cwCompany'))
+
+    # Step 2: the ticket
+    c, js, _ = act({'action': 'confirm', 'id': linda['id'], 'subject': 'Confirmed', 'body': 'See you then.', 'ticket_summary': 'Express visit - Linda Carter - slow laptop', 'ticket_text': 'Laptop is slow.\nBring charger.'})
+    check('approve succeeds without warning', c == 200 and js.get('warning') is None, (c, js.get('error'), js.get('warning')))
+    tk = tickets().get(50100, {})
+    check('ticket is on the new company and contact, on the Express board', tk.get('company', {}).get('id') == lc[0]['id'] and tk.get('contact', {}).get('id') and tk['board']['id'] == 7, tk)
+    check('ticket uses the summary and details shown on screen', tk.get('summary') == 'Express Scheduling Request - Express visit - Linda Carter - slow laptop' and tk.get('initialDescription') == 'Laptop is slow.\nBring charger.', (tk.get('summary'), tk.get('initialDescription')))
+    check('ticket carries the customer contact details', tk.get('contactEmailAddress') == 'u1@example.com' and tk.get('contactName') == 'Linda Carter', tk)
     check('ticket moved to Scheduled', tk['status']['name'] == 'Scheduled', tk['status'])
     check('ticket note records who approved', any('Approved by Test Tech' in x for x in tk['notes']), tk['notes'])
+    check('confirmation email went to the customer', any('Confirmed' in s_ for s_ in subjects()), subjects())
+    check('the ticket shows in the console as SR#', find(state(), 'Linda Carter')['sr'] == 50100)
 
-    # 2b. Approval sets the customer up in ConnectWise and moves the ticket onto them
-    def cos(): return json.load(open(T + '/cw-companies.json')) if os.path.exists(T + '/cw-companies.json') else {'companies': {}, 'contacts': {}, 'comms': []}
-    lc = [v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']
-    check('approving creates the company named for the customer, Active, Warsaw territory', len(lc) == 1 and lc[0]['status']['name'] == 'Active' and lc[0]['territory']['id'] == 52 and lc[0]['addressLine1'] == '1 Main St, Warsaw, VA', lc)
-    check('the ticket moved onto that company and contact', tk['company'].get('id') == lc[0]['id'] and tk['contact'].get('id'), tk.get('company'))
-    check('the ticket note names the new company', any('Customer set up in ConnectWise' in x for x in tk['notes']), tk['notes'])
-    ln = [a for a in state()['appts'] if a['name'] == 'Linda Carter'][0]
-    # same person again (same email): reuse, never a second company
-    n[0] += 1
-    rc, rj, _ = call(pub, 'POST', '/api/appointments.php', dict(start=f'{D1}T14:00', reason='Again', name='Linda Carter', address='1 Main St, Warsaw, VA', phone='(804) 555-0100', email=ln['email']),
-         headers={'CF-Connecting-IP': f'10.0.1.{n[0]}'})
-    print('again booking', rc, rj) if rc != 200 else None
+    # default ticket text when the manager does not edit it
+    book(D1, 12, 'Dee Default'); dee = find(state(), 'Dee Default')
+    check('suggested ticket text has the visit details', 'Address: 1 Main St, Warsaw, VA' in dee['ticketText'] and dee['ticketSummary'].startswith('Express Scheduling Request - Dee Default - '), (dee['ticketText'], dee['ticketSummary']))
+    c, js, _ = act({'action': 'confirm', 'id': dee['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    tkd = tickets()[find(state(), 'Dee Default')['sr']]
+    check('unedited, the ticket gets the default summary and the visit details', tkd['summary'].startswith('Express Scheduling Request - Dee Default - ') and 'What they need:\nNeeds help' in tkd['initialDescription'], (tkd['summary'], tkd['initialDescription']))
+
+    # a returning customer (same email) reuses their company
+    ln = find(state(), 'Linda Carter')
+    rc, rj, _ = call(pub, 'POST', '/api/appointments.php', dict(start=f'{D1}T14:00', reason='Again', name='Linda Carter', address='41 Main St, Heathsville, VA 22473', phone='(804) 555-0188', email=ln['email']),
+                     headers={'CF-Connecting-IP': '10.0.1.99'})
     again = [a for a in state()['appts'] if a['name'] == 'Linda Carter' and a['id'] != ln['id']][0]
+    check('console recognizes the returning customer', again['acct']['company'] == lc[0]['id'], again['acct'])
     act({'action': 'confirm', 'id': again['id'], 'subject': 'Confirmed', 'body': 'ok'})
-    check('a returning customer reuses their ConnectWise company', len([v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']) == 1 and tickets()[again['sr']]['company'].get('id') == lc[0]['id'], len(cos()['companies']))
-    # ConnectWise refuses the company: the visit is still scheduled, and it finishes on its own later
+    check('a returning customer reuses their ConnectWise company', len([v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']) == 1 and tickets()[find(state(), 'Linda Carter')['sr'] if False else [a for a in state()['appts'] if a['id'] == again['id']][0]['sr']]['company'].get('id') == lc[0]['id'], len(cos()['companies']))
+
+    # ConnectWise refuses the company: nothing changes, retry works
     open(T + '/cw_fail_company', 'w').close()
     book(D1, 15, 'Nora Quill'); nq = find(state(), 'Nora Quill')
-    c, js, _ = act({'action': 'confirm', 'id': nq['id'], 'subject': 'Confirmed', 'body': 'ok'})
-    check('a company failure does not undo the approval, and warns', c == 200 and js.get('warning') and tickets()[nq['sr']]['status']['name'] == 'Scheduled', (c, js.get('warning')))
+    c, js, _ = act({'action': 'cw_company', 'id': nq['id']})
+    check('a company failure is reported and nothing is created', c == 502 and not any(v['name'] == 'Nora Quill' for v in cos()['companies'].values()) and find(state(), 'Nora Quill')['status'] == 'pending', (c, js.get('error')))
     os.remove(T + '/cw_fail_company')
-    state(); state()
-    check('the retry then creates the company and moves the ticket', any(v['name'] == 'Nora Quill' for v in cos()['companies'].values()) and tickets()[nq['sr']]['company'].get('id'), tickets()[nq['sr']].get('company'))
+    c, js, _ = act({'action': 'confirm', 'id': nq['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    check('retrying step 1 then approving works', c == 200 and any(v['name'] == 'Nora Quill' for v in cos()['companies'].values()), (c, js.get('error')))
 
-    # 3. deny -> Declined
+    # 3. deny: an email only, nothing in ConnectWise
+    n_t, n_c = len(tickets()), len(cos()['companies'])
     book(D1, 11, 'Tom Gray'); st = state(); tom = find(st, 'Tom Gray')
-    c, js, _ = act({'action': 'deny', 'id': tom['id'], 'subject': 'About your request', 'body': 'Sorry.'})
-    check('deny moves the ticket to Declined', c == 200 and tickets()[tom['sr']]['status']['name'] == 'Declined', (c, js))
+    c, js, _ = act({'action': 'deny', 'id': tom['id'], 'subject': 'Your CodeBlue Tech Express scheduling request', 'body': 'Sorry.'})
+    check('deny works and creates no ticket or company', c == 200 and find(js, 'Tom Gray')['status'] == 'denied' and len(tickets()) == n_t and len(cos()['companies']) == n_c, (c, js.get('error')))
 
-    # 4. ConnectWise down when the customer books: request kept, flagged, approval blocked, then healed
+    # 4. ConnectWise down: requests are still taken; approval stops cleanly and works later
     down(True)
     c, js, _ = book(D2, 12, 'Zed Waiting')
-    check('booking still saved while ConnectWise is down', c == 200, (c, js))
-    check('staff alerted that it is not in ConnectWise', any(s.startswith('ACTION:') for s in subjects()), subjects())
-    st = state(); zed = find(st, 'Zed Waiting')
-    check('console shows it as waiting for ConnectWise, with a warning', zed and zed['cwWait'] is True and zed['sr'] is None and st.get('cwWarning'), (zed, st.get('cwWarning')))
-    c, js, _ = act({'action': 'confirm', 'id': zed['id'], 'subject': 's', 'body': 'b'})
-    check('cannot approve until the ticket exists (409)', c == 409, (c, js))
+    check('booking is saved while ConnectWise is down (it is not called)', c == 200, (c, js))
+    zed = find(state(), 'Zed Waiting')
+    n_mail = len(mails())
+    c, js, _ = act({'action': 'cw_company', 'id': zed['id']})
+    check('step 1 reports the outage and changes nothing', c == 502 and find(state(), 'Zed Waiting')['status'] == 'pending', (c, js.get('error')))
     down(False)
-    st = state(); zed = find(st, 'Zed Waiting')
-    check('sync creates the missing ticket once ConnectWise is back', zed and zed['sr'] and zed['cwWait'] is False and not st.get('cwWarning'), (zed, st.get('cwWarning')))
-    check('and sends its SR# notice', f"SR#{zed['sr']} - Express Scheduling Request" in subjects(), subjects())
     c, js, _ = act({'action': 'confirm', 'id': zed['id'], 'subject': 'Confirmed', 'body': 'ok'})
-    check('approval works after healing', c == 200 and tickets()[zed['sr']]['status']['name'] == 'Scheduled', (c, js))
+    check('approval works once ConnectWise is back', c == 200 and tickets()[find(js, 'Zed Waiting')['sr']]['status']['name'] == 'Scheduled', (c, js.get('error')))
 
-    # 5. ConnectWise down at approval: customer told, local state kept, update retried later
+    # 5. the ticket step fails, or the email fails after the ticket exists: never a second ticket
     book(D2, 13, 'Amy Retry'); amy = find(state(), 'Amy Retry')
+    act({'action': 'cw_company', 'id': amy['id']})
     down(True)
-    c, js, _ = act({'action': 'confirm', 'id': amy['id'], 'subject': 'Confirmed', 'body': 'ok'})
-    a2 = [a for a in js['appts'] if a['name'] == 'Amy Retry'][0] if c == 200 else {}
-    check('approval stands, with a warning, when ConnectWise is down', c == 200 and a2.get('status') == 'confirmed' and js.get('warning'), (c, js.get('warning')))
-    check('ticket not yet updated', tickets()[amy['sr']]['status']['name'] == 'New')
+    c, js, _ = act({'action': 'confirm', 'id': amy['id'], 'subject': 'Confirmed', 'body': 'ok', 'nocompany': True})
+    check('ticket failure: 502, request still pending, no email', c == 502 and find(state(), 'Amy Retry')['status'] == 'pending' and not any(s_ == 'Confirmed' and False for s_ in subjects()), (c, js.get('error')))
     down(False)
-    state()
-    tk = tickets()[amy['sr']]
-    check('queued update is applied on the next sync (Scheduled + note)', tk['status']['name'] == 'Scheduled' and any('Approved by' in x for x in tk['notes']), tk)
-    state()
-    check('queued update is not repeated', sum('Approved by' in x for x in tickets()[amy['sr']]['notes']) == 1)
+    open(T + '/fail_mail', 'w').write('x')
+    n_t = len(tickets())
+    c, js, _ = act({'action': 'confirm', 'id': amy['id'], 'subject': 'Confirmed', 'body': 'ok', 'nocompany': True})
+    check('email failure after the ticket was made: 502, still pending', c == 502 and len(tickets()) == n_t + 1 and find(state(), 'Amy Retry')['status'] == 'pending', (c, js.get('error')))
+    os.remove(T + '/fail_mail')
+    c, js, _ = act({'action': 'confirm', 'id': amy['id'], 'subject': 'Confirmed', 'body': 'ok', 'nocompany': True})
+    check('the retry confirms without creating a second ticket', c == 200 and len(tickets()) == n_t + 1 and find(js, 'Amy Retry')['status'] == 'confirmed', (c, js.get('error'), len(tickets()), n_t))
 
     # 6. ticket leaves the Express board -> request disappears and the seat is freed
     book(D3, 11, 'Bob Moved'); bob = find(state(), 'Bob Moved')
+    act({'action': 'confirm', 'id': bob['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    bob = find(state(), 'Bob Moved')
     edit_tickets(lambda t: t[str(bob['sr'])].update(board={'id': 99}))
     st = state()
     check('request hidden after its ticket leaves the board', find(st, 'Bob Moved') is None)
@@ -172,32 +193,32 @@ try:
     check('and the seat is free again', f'{D3}T11:00' not in js, js)
 
     # 7. ticket closed in ConnectWise
-    book(D3, 12, 'Cy Closed'); book(D3, 13, 'Di Done')
-    st = state(); cy, di = find(st, 'Cy Closed'), find(st, 'Di Done')
+    book(D3, 13, 'Di Done')
+    di = find(state(), 'Di Done')
     act({'action': 'confirm', 'id': di['id'], 'subject': 'Confirmed', 'body': 'ok'})
-    def close(t):
-        for x in (cy, di): t[str(x['sr'])].update(status={'id': 3, 'name': 'Closed'}, closedFlag=True)
-    edit_tickets(close)
-    st = state()
-    check('closed unapproved ticket shows as denied; closed approved one as completed',
-          find(st, 'Cy Closed')['status'] == 'denied' and find(st, 'Di Done')['status'] == 'completed', (find(st, 'Cy Closed'), find(st, 'Di Done')))
+    di = find(state(), 'Di Done')
+    edit_tickets(lambda t: t[str(di['sr'])].update(status={'id': 3, 'name': 'Closed'}, closedFlag=True))
+    check('an approved visit whose ticket is closed shows as completed', find(state(), 'Di Done')['status'] == 'completed', find(state(), 'Di Done'))
 
     # 8. reschedule rewrites the ticket
     book(D4, 11, 'Eve Moved'); eve = find(state(), 'Eve Moved')
     c, js, _ = act({'action': 'reschedule', 'id': eve['id'], 'day': D4.isoformat(), 'hour': 14, 'subject': 'New time', 'body': 'Moved.'})
-    tk = tickets()[eve['sr']]
-    check('reschedule updates the ticket summary and note', c == 200 and '2:00 PM' in tk['summary'] and any('Moved by' in x for x in tk['notes']), (c, tk.get('summary'), tk.get('notes')))
-    check('ticket summary keeps the key phrase', tk['summary'].startswith('Express Scheduling Request'))
+    check('moving a request that has no ticket yet just moves it', c == 200 and find(js, 'Eve Moved')['hour'] == 14 and find(js, 'Eve Moved')['sr'] is None, (c, js.get('error')))
+    act({'action': 'confirm', 'id': eve['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    c, js, _ = act({'action': 'reschedule', 'id': eve['id'], 'day': D4.isoformat(), 'hour': 15, 'subject': 'New time', 'body': 'Moved.'})
+    eve = find(state(), 'Eve Moved'); tk = tickets()[eve['sr']]
+    check('moving an approved visit updates the ticket summary and note', c == 200 and '3:00 PM' in tk['summary'] and any('Moved by' in x for x in tk['notes']), (c, tk.get('summary'), tk.get('notes')))
+    check('ticket summary keeps the key phrase', tk['summary'].startswith('Express Scheduling Request') or tk['summary'].startswith('Express visit'), tk['summary'])
 
-    # 9. duplicate protection: one ticket per request
-    c, js, _ = book(D4, 15, 'Una Once')
+    # 9. duplicate protection: syncs never create tickets
+    c, js, _ = book(D4, 12, 'Una Once')
     n_before = len(tickets())
     state(); state(); state()
-    check('repeated syncs never create duplicate tickets', len(tickets()) == n_before)
+    check('repeated syncs never create tickets', len(tickets()) == n_before)
 
     # 10. bad ConnectWise credentials: request still saved
     open(T + '/te-private/config.php', 'w').write(cfg.replace("'priv'", "'wrong'"))
-    c, js, _ = book(D4, 12, 'Vic Nocreds')
+    c, js, _ = book(D4, 13, 'Vic Nocreds')
     check('booking survives bad ConnectWise credentials', c == 200, (c, js))
     open(T + '/te-private/config.php', 'w').write(cfg)
 

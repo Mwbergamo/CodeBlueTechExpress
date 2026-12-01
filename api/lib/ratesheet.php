@@ -264,38 +264,49 @@ function te_split_address(string $a): array
     return ['addr1' => $a, 'city' => '', 'state' => '', 'zip' => ''];
 }
 
-/**
- * An approved visit request becomes a customer in ConnectWise (company named for the person, Active, Warsaw
- * territory, plus the contact) and its ticket moves onto that company. A person who already has an account
- * here (an earlier visit, or a signed rate sheet with the same email) is reused, never duplicated.
- */
-function te_appt_account(PDO $db, int $apptId, int $ticket): string
+/** An earlier account for this email (an approved visit, or a signed rate sheet): [company, contact] or null. */
+function te_appt_existing(PDO $db, int $apptId, string $email): ?array
 {
-    $q = $db->prepare('SELECT * FROM appointments WHERE id=?'); $q->execute([$apptId]);
-    $a = $q->fetch();
-    $company = (int) $a['cw_company']; $contact = (int) $a['cw_contact'];
-    $email = strtolower(trim((string) $a['email']));
-    if (!$company && $email !== '') {
-        $f = $db->prepare('SELECT cw_company, cw_contact FROM appointments WHERE lower(email)=? AND cw_company IS NOT NULL AND id<>? ORDER BY id DESC LIMIT 1');
-        $f->execute([$email, $apptId]);
+    $email = strtolower(trim($email));
+    if ($email === '') { return null; }
+    $f = $db->prepare('SELECT cw_company, cw_contact FROM appointments WHERE lower(email)=? AND cw_company IS NOT NULL AND id<>? ORDER BY id DESC LIMIT 1');
+    $f->execute([$email, $apptId]);
+    $old = $f->fetch();
+    if (!$old) {
+        $f = $db->prepare("SELECT cw_company, cw_contact FROM ratesheets WHERE lower(cust_email)=? AND cw_company IS NOT NULL AND status IN ('signed','failed') ORDER BY id DESC LIMIT 1");
+        $f->execute([$email]);
         $old = $f->fetch();
-        if (!$old) {
-            $f = $db->prepare("SELECT cw_company, cw_contact FROM ratesheets WHERE lower(cust_email)=? AND cw_company IS NOT NULL AND status IN ('signed','failed') ORDER BY id DESC LIMIT 1");
-            $f->execute([$email]);
-            $old = $f->fetch();
-        }
-        if ($old) { $company = (int) $old['cw_company']; $contact = (int) $old['cw_contact']; }
     }
+    return $old ? [(int) $old['cw_company'], (int) $old['cw_contact']] : null;
+}
+
+/** What the console shows for the "create the company" step of an approval (editable there). */
+function te_appt_acct(PDO $db, array $a): array
+{
     [$first, $last] = te_split_name((string) $a['name']);
-    $res = te_cw_account($db, ['name' => trim((string) $a['name']), 'first' => $first, 'last' => $last, 'phone' => (string) $a['phone'], 'email' => (string) $a['email'],
-        'company' => $company, 'contact' => $contact, 'title' => 'Express Visit', 'terms' => false, 'addr2' => ''] + te_split_address((string) $a['address']),
-        function (string $k, int $v) use ($db, $apptId): void { $db->prepare('UPDATE appointments SET cw_' . $k . '=? WHERE id=?')->execute([$v, $apptId]); });
-    $db->prepare('UPDATE appointments SET cw_company=?, cw_contact=? WHERE id=?')->execute([$res['company'], $res['contact'], $apptId]);
-    te_cw_call('PATCH', '/service/tickets/' . $ticket, [
-        ['op' => 'replace', 'path' => '/company', 'value' => ['id' => $res['company']]],
-        ['op' => 'replace', 'path' => '/contact', 'value' => ['id' => $res['contact']]],
-    ]);
-    return 'Customer set up in ConnectWise: company #' . $res['company'] . ' (' . $res['status'] . '), contact #' . $res['contact'] . '.';
+    $ex = $a['cw_company'] ? [(int) $a['cw_company'], (int) $a['cw_contact']] : te_appt_existing($db, (int) $a['id'], (string) $a['email']);
+    return ['name' => trim((string) $a['name']), 'first' => $first, 'last' => $last, 'phone' => (string) $a['phone'], 'email' => (string) $a['email'], 'addr2' => '',
+            'company' => $ex[0] ?? 0, 'contact' => $ex[1] ?? 0, 'territory' => (string) te_cfg('rs_territory_name', 'Warsaw')] + te_split_address((string) $a['address']);
+}
+
+/**
+ * Step 1 of approving a visit: the customer becomes a ConnectWise company (named for them, Active, Warsaw territory)
+ * and contact. $in holds what the manager confirmed on screen. An existing account is reused, never duplicated.
+ * Returns the result of te_cw_account; throws on failure (ids already created stay saved, so a retry resumes).
+ */
+function te_appt_make_account(PDO $db, array $a, array $in): array
+{
+    $id = (int) $a['id'];
+    $d = te_appt_acct($db, $a);
+    $pick = static fn (string $k, int $max = 100): string => ($v = trim((string) ($in[$k] ?? ''))) !== '' ? mb_substr($v, 0, $max) : (string) $d[$k];
+    if ($d['company'] === 0 && $pick('name') === '') { throw new RuntimeException('Enter the company name.'); }
+    $res = te_cw_account($db, [
+        'name' => $pick('name'), 'first' => $pick('first', 60), 'last' => $pick('last', 60), 'phone' => $pick('phone', 40), 'email' => $pick('email', 120),
+        'addr1' => $pick('addr1'), 'addr2' => $pick('addr2'), 'city' => $pick('city', 60), 'state' => $pick('state', 30), 'zip' => $pick('zip', 12),
+        'company' => $d['company'], 'contact' => $d['contact'], 'title' => 'Express Visit', 'terms' => false,
+    ], function (string $k, int $v) use ($db, $id): void { $db->prepare('UPDATE appointments SET cw_' . $k . '=? WHERE id=?')->execute([$v, $id]); });
+    $db->prepare('UPDATE appointments SET cw_company=?, cw_contact=? WHERE id=?')->execute([$res['company'], $res['contact'], $id]);
+    return $res + ['reused' => $d['company'] > 0];
 }
 
 /**

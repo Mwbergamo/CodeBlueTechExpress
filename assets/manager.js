@@ -264,7 +264,7 @@
     var thread = a.thread.length ? '<details class="thread"><summary>' + a.thread.length + (a.thread.length === 1 ? ' message' : ' messages') + ' with ' + esc(a.name.split(' ')[0]) + '</summary>' +
       a.thread.map(function (m) { return '<div class="msg"><b>' + (m.from === 'us' ? 'We asked' : a.name.split(' ')[0] + ' replied') + '</b>' + esc(m.text) + '</div>'; }).join('') + '</details>' : '';
     var chips = chip(a) + (a.sr ? '<span class="chip chip-moved" title="ConnectWise ticket number">SR#' + a.sr + '</span>' : '') + (a.cwWait ? '<span class="chip chip-warn" title="Not created in ConnectWise yet; this retries automatically">Waiting for ConnectWise</span>' : '') + (a.tech ? '<span class="chip chip-moved" title="Assigned technician. The visit is on their ConnectWise Dispatch calendar.">' + esc(a.tech.name) + '</span>' : '') + (a.movedFrom ? '<span class="chip chip-moved">Moved from ' + dayShort(a.movedFrom.day) + '</span>' : '') + (s.over && active(a) ? '<span class="chip chip-warn">Over capacity</span>' : '');
-    var canConfirm = s.confirmed < s.cap && !a.cwWait;
+    var canConfirm = s.confirmed < s.cap;
     var btns = '';
     if (act) {
       btns = '<button class="btn btn-primary btn-sm" data-act="confirm" data-id="' + a.id + '"' + (canConfirm ? '' : ' disabled title="' + (a.cwWait ? 'Waiting for the ConnectWise ticket to be created' : 'All seats this hour are already confirmed') + '"') + '>' + ic('check') + ' Confirm</button>' +
@@ -494,6 +494,36 @@
     return '<div class="field"><label for="m-tech">Technician for this visit</label><select id="m-tech" data-modal="tech"><option value="">Choose a technician...</option>' +
       list.map(function (t) { return '<option value="' + t.id + '"' + (+M.tech === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') + '</select></div>';
   }
+  /* approving a request: step 1 puts the customer in ConnectWise (company + contact), step 2 saves the service ticket under them */
+  function demoAcct(a) {
+    var p = a.name.trim().split(/\s+/), last = p.length > 1 ? p.pop() : '', m = /^(.+?),\s*([^,]+),\s*([A-Za-z]{2})\s+(\d{5})/.exec(a.address || '');
+    return { name: a.name.trim(), first: p.join(' '), last: last, phone: a.phone, email: a.email, addr1: m ? m[1] : a.address, city: m ? m[2] : '', state: m ? m[3] : '', zip: m ? m[4] : '', company: 0, contact: 0, territory: 'Warsaw' };
+  }
+  function confirmModal(M, a) {
+    var first = esc(a.name.split(' ')[0]), when = dayLong(a.day) + ' at ' + hourLabel(a.hour);
+    if (!S.cwOn) {
+      return mailForm('confirm', a, {}, techField(M), 'Confirm ' + first + '\'s visit', when + '. This sends the confirmation email.', 'Confirm and send');
+    }
+    var ac = M.acct = M.acct || JSON.parse(JSON.stringify(a.acct || demoAcct(a)));
+    var step = M.step || (a.cwCompany ? 2 : 1);
+    if (step === 1) {
+      var f = function (k, label, ph) { return '<div class="field"><label for="ac-' + k + '">' + label + '</label><input id="ac-' + k + '" data-acct="' + k + '" type="text" value="' + esc(ac[k]) + '" autocomplete="off"' + (ph ? ' placeholder="' + ph + '"' : '') + '></div>'; };
+      var body = ac.company
+        ? '<p class="seatnote">This customer already has a ConnectWise account (company #' + ac.company + '), so it will be used. Nothing new is created.</p>'
+        : f('name', 'Company name') + '<div class="mrow">' + f('first', 'Contact first name') + f('last', 'Contact last name') + '</div><div class="mrow">' + f('email', 'Email') + f('phone', 'Phone') + '</div>' +
+          f('addr1', 'Street address') + '<div class="mrow">' + f('city', 'City') + '<div class="mrow">' + f('state', 'State') + f('zip', 'ZIP') + '</div></div>' +
+          '<p class="seatnote">Status <b>Active</b> &nbsp;|&nbsp; Territory <b>' + esc(ac.territory || 'Warsaw') + '</b></p>';
+      return '<div class="backdrop" data-act="backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title" tabindex="-1" id="modal"><h2 id="m-title">Approve ' + first + ': step 1 of 2</h2>' +
+        '<p class="modal-sub">First, the customer is set up in ConnectWise. Then you will review the service ticket. ' + esc(when) + '.</p><div class="form">' + body +
+        '<p class="modal-err" id="m-err" role="alert">' + esc(M.err || '') + '</p><div class="modal-actions"><button type="button" class="btn btn-ghost" data-act="close">Cancel</button>' +
+        '<button type="button" class="btn btn-primary" data-act="mkacct"' + (S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Creating...' : ac.company ? 'Use this account and continue' : 'Create company in ConnectWise') + '</button></div></div></div></div>';
+    }
+    var tk = M.tk = M.tk || { summary: a.ticketSummary || ('Express visit - ' + a.name + ' - ' + dayShort(a.day) + ' ' + hourLabel(a.hour)), text: a.ticketText || ('Website visit request\n\nWhen: ' + when + '\nName: ' + a.name + '\nPhone: ' + a.phone + '\nEmail: ' + a.email + '\nAddress: ' + a.address + '\n\nWhat they need:\n' + (a.reason || '')) };
+    var extra = '<p class="seatnote">Company <b>' + esc(ac.name) + '</b>' + (a.cwCompany ? ' (#' + a.cwCompany + ')' : '') + ', Active. The ticket is saved on this company and ConnectWise takes it from there.</p>' +
+      '<div class="field"><label for="tk-sum">Ticket summary</label><input id="tk-sum" data-tk="summary" type="text" maxlength="100" value="' + esc(tk.summary) + '"></div>' +
+      '<div class="field"><label for="tk-txt">Ticket details</label><textarea id="tk-txt" data-tk="text" style="min-height:150px">' + esc(tk.text) + '</textarea></div>' + techField(M);
+    return mailForm('confirm', a, {}, extra, 'Approve ' + first + ': step 2 of 2', 'Review the ticket and the confirmation email, then save. ' + esc(when) + '.', 'Create ticket and confirm');
+  }
   function vModal() {
     var M = S.modal; if (!M) { return ''; }
     var a = M.id && M.kind !== 'item' && M.kind !== 'release' ? find(M.id) : null;
@@ -536,7 +566,7 @@
         '<p class="modal-err" role="alert">' + esc(M.err || '') + '</p><div class="modal-actions"><span class="modal-sub" style="margin:0 auto 0 0">' + picked + ' selected</span><button type="button" class="btn btn-ghost" data-act="close">Cancel</button>' +
         '<button type="button" class="btn btn-primary" data-act="savetechs"' + (!M.members || S.busy ? ' disabled' : '') + '>' + (S.busy ? 'Saving...' : 'Save technicians') + '</button></div></div></div></div>';
     }
-    if (M.kind === 'confirm') { return mailForm('confirm', a, {}, techField(M), 'Confirm ' + esc(a.name.split(' ')[0]) + '\'s visit', dayLong(a.day) + ' at ' + hourLabel(a.hour) + '. This sends the confirmation email' + (S.techMode ? ' and puts the visit on the technician\'s ConnectWise calendar.' : '.'), 'Confirm and send'); }
+    if (M.kind === 'confirm') { return confirmModal(M, a); }
     if (M.kind === 'deny') {
       var cancel = a.status === 'confirmed';
       var rs = '';
@@ -708,6 +738,19 @@
       return;
     }
     if (act === 'release') { openModal('release', id); return; }
+    if (act === 'mkacct') {
+      var MA = S.modal, ap = MA && find(MA.id); if (!ap || S.busy) { return; }
+      if (!MA.acct.company && (!(MA.acct.name || '').trim() || !(MA.acct.first || '').trim())) { MA.err = 'Enter the company name and the contact\'s first name.'; render(); return; }
+      if (DEMO) { ap.cwCompany = ap.cwCompany || 40000 + Math.floor(Math.random() * 900); MA.step = 2; MA.err = ''; render(); return; }
+      S.busy = true; MA.err = ''; render();
+      post({ action: 'cw_company', id: ap.id, acct: MA.acct }).then(function (r) {
+        S.busy = false;
+        if (S.modal !== MA) { return; }
+        if (r.ok) { MA.step = 2; MA.err = ''; } else { MA.err = r.error; }
+        render();
+      });
+      return;
+    }
     if (act === 'confirm' || act === 'deny' || act === 'reschedule' || act === 'finish') { openModal(act, id); return; }
     if (act === 'close') { S.modal = null; render(); return; }
     if (act === 'pickday') { S.modal.day = t.getAttribute('data-day'); S.modal.hour = null; render(); return; }
@@ -781,6 +824,8 @@
   document.addEventListener('input', function (e) {
     var t = e.target;
     if (t.getAttribute('data-rs') === 'email') { S.modal.email = t.value; return; }
+    if (t.getAttribute('data-acct') && S.modal && S.modal.acct) { S.modal.acct[t.getAttribute('data-acct')] = t.value; return; }
+    if (t.getAttribute('data-tk') && S.modal && S.modal.tk) { S.modal.tk[t.getAttribute('data-tk')] = t.value; return; }
     if (t.getAttribute('data-bind') === 'techQ') { S.modal.q = t.value; render(); var tq = $('#tech-q'); if (tq) { tq.focus(); tq.setSelectionRange(tq.value.length, tq.value.length); } return; }
     if (t.getAttribute('data-bind') === 'invQ') { S.invQ = t.value; render(); var q = $('#inv-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
@@ -846,7 +891,7 @@
     if (S.busy) { return; }
     S.busy = true; err.textContent = 'Sending...';
     var btn = e.target.querySelector('button[type="submit"]'); if (btn) { btn.disabled = true; }
-    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, tech: ctx.tech }).then(function (r) {
+    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, tech: ctx.tech, ticket_summary: M.tk ? M.tk.summary : '', ticket_text: M.tk ? M.tk.text : '' }).then(function (r) {
       S.busy = false;
       if (r.ok) {
         var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied' };

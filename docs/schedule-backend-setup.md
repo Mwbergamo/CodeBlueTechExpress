@@ -126,6 +126,13 @@ ConnectWise needs read/write on Company > Companies, Contacts and Company Status
 
 Deploy: add `rate-sheet` to the folders copied in `.cpanel.yml`. The older `/ratesheet/` folder is not used by this feature.
 
-## Approved visit requests become ConnectWise customers
+## Approving a visit request: company first, then ticket
 
-When staff approve a visit request, Express creates a ConnectWise company named for the person (status Active, Warsaw territory, same defaults as rate sheets), adds the contact with phone and email, and moves the request's ticket from the holding company (`company` in the `cw` block) onto the new company and contact. Someone who already has an account (an earlier visit or a signed rate sheet with the same email) is reused, not duplicated. The address is split into street, city, state and ZIP when it reads "street, city, ST 12345"; otherwise it all goes on address line 1. If ConnectWise refuses, the approval and Scheduled status still go through, the console shows the warning, and the company step retries on its own.
+A new visit request creates **nothing** in ConnectWise. The optional `notify_to` list in `config.php` gets an email about each new request (default: nobody).
+
+**Approve** in the console opens a two-step window:
+
+1. **Customer.** Name, contact, phone, email and address are pre-filled from the request and editable. "Create company in ConnectWise" makes the company (named for the customer, status Active, Warsaw territory, same defaults as rate sheets) and the contact. Someone with an account already (an earlier visit or a signed rate sheet with the same email) is reused, never duplicated.
+2. **Ticket.** The summary and details (when, name, phone, email, address, what they need) are pre-filled and editable, with the technician and the customer email. "Create ticket and confirm" creates the service ticket on the Express board under that company and contact, saves it, and emails the customer. ConnectWise handles it from there.
+
+If ConnectWise refuses either step, nothing else changes and the request stays pending; retry is safe and never makes a second company or ticket. Deny and reschedule never touch ConnectWise before approval. The `company` key in the `cw` block is no longer used for tickets. The ticket summary always keeps the phrase "Express Scheduling Request" so the board sync can find it.

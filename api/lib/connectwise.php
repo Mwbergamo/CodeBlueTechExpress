@@ -110,24 +110,35 @@ function te_cw_required(array $a): string
     return $d->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d\TH:i:s\Z');
 }
 
-/** Creates the ticket on the Express board and returns its number. */
-function te_cw_create_ticket(array $a): int
+/** Default ticket text for an approved visit (the console shows it for editing before the ticket is saved). */
+function te_cw_ticket_text(array $a, string $tech = ''): string
+{
+    return "Website visit request (Schedule Manager #" . $a['id'] . ")\n\n"
+        . 'When: ' . te_when($a['day'], (int) $a['hour']) . "\n"
+        . ($tech !== '' ? 'Technician: ' . $tech . "\n" : '')
+        . 'Name: ' . $a['name'] . "\nPhone: " . $a['phone'] . "\nEmail: " . $a['email'] . "\nAddress: " . $a['address']
+        . "\n\nWhat they need:\n" . $a['reason'];
+}
+
+/** Creates the service ticket on the Express board, under the customer's company and contact. Returns its number. */
+function te_cw_create_ticket(array $a, int $company, int $contact, string $summary = '', string $text = ''): int
 {
     $c = te_cw_cfg();
     $ids = te_cw_ids();
+    $summary = trim($summary) !== '' ? trim($summary) : te_cw_summary($a);
+    // the board sync finds our tickets by this phrase, so an edited summary always keeps it
+    if (stripos($summary, te_cw_phrase()) === false) { $summary = te_cw_phrase() . ' - ' . $summary; }
     $body = [
-        'summary' => te_cw_summary($a),
+        'summary' => function_exists('mb_substr') ? mb_substr($summary, 0, 100) : substr($summary, 0, 100),   // ConnectWise limit
         'board' => ['id' => $ids['board']],
-        'company' => ['identifier' => (string) ($c['company'] ?? '')],
+        'company' => ['id' => $company],
         'contactName' => $a['name'],
         'contactPhoneNumber' => $a['phone'],
         'contactEmailAddress' => $a['email'],
         'requiredDate' => te_cw_required($a),
-        'initialDescription' => "Website visit request (Schedule Manager #" . $a['id'] . ")\n\n"
-            . 'When: ' . te_when($a['day'], (int) $a['hour']) . "\n"
-            . 'Name: ' . $a['name'] . "\nPhone: " . $a['phone'] . "\nEmail: " . $a['email'] . "\nAddress: " . $a['address']
-            . "\n\nWhat they need:\n" . $a['reason'],
+        'initialDescription' => trim($text) !== '' ? trim($text) : te_cw_ticket_text($a),
     ];
+    if ($contact > 0) { $body['contact'] = ['id' => $contact]; }
     if (!empty($c['status_new'])) { $body['status'] = ['id' => te_cw_status_id((string) $c['status_new'])]; }
     if (!empty($c['ticket_extra']) && is_array($c['ticket_extra'])) { $body = array_merge($body, $c['ticket_extra']); }
     $r = te_cw_call('POST', '/service/tickets', $body);
@@ -205,10 +216,6 @@ function te_cw_apply(int $ticket, array &$job, ?PDO $db = null, ?int $apptId = n
         unset($job['move']);
         if ($db && function_exists('te_roster_invalidate')) { te_roster_invalidate($db); }
     }
-    if (!empty($job['account']) && $db && $apptId) {   // approved: the customer becomes a ConnectWise company and contact, and the ticket moves to them
-        $job['notes'][] = te_appt_account($db, $apptId, $ticket);
-        unset($job['account']);
-    }
     while (!empty($job['notes'])) { te_cw_note($ticket, (string) $job['notes'][0]); array_shift($job['notes']); }
 }
 
@@ -232,41 +239,10 @@ function te_cw_push(PDO $db, int $apptId, int $ticket, array $job): ?string
     return null;
 }
 
-/* ---------------------------------------------------- new requests -> ticket */
-function te_notice_subject(int $ticket): string
-{
-    return str_replace('{n}', (string) $ticket, (string) te_cfg('notice_subject', 'SR#{n} - Express Scheduling Request'));
-}
-
-/** Creates the ticket for a saved request, then sends the SR# notice to express@. */
-function te_cw_open_ticket(PDO $db, array $a): int
-{
-    $ticket = te_cw_create_ticket($a);
-    $db->prepare('UPDATE appointments SET cw_ticket=?, cw_error=NULL WHERE id=?')->execute([$ticket, $a['id']]);
-    te_cw_send_notice($db, $a, $ticket);
-    return $ticket;
-}
-
-function te_cw_send_notice(PDO $db, array $a, int $ticket): void
-{
-    $to = (string) te_cfg('notice_to', 'express@codebluetechnology.com');
-    try {
-        te_send_mail($to, 'CodeBlue Tech Express', te_notice_subject($ticket),
-            'A website visit request was received and ticket #' . $ticket . " was created on the Express board.\n\n"
-            . 'When: ' . te_when($a['day'], (int) $a['hour']) . "\nName: " . $a['name'] . "\nPhone: " . $a['phone']
-            . "\nEmail: " . $a['email'] . "\nAddress: " . $a['address'] . "\n\nWhat they need:\n" . $a['reason']
-            . "\n\nApprove or decline it in the Schedule Manager: https://" . ($_SERVER['HTTP_HOST'] ?? 'codebluetechexpress.com') . "/manage/\n");
-        $db->prepare('UPDATE appointments SET cw_notified=1 WHERE id=?')->execute([$a['id']]);
-    } catch (Throwable $e) {
-        error_log('te notice: ' . $e->getMessage());     // retried by the sync
-    }
-}
-
 /**
  * Keeps the local list in step with ConnectWise. Runs at most once a minute
- * (when the console loads): creates tickets that failed earlier, resends missed
- * notices, finishes queued ticket updates, and drops requests whose ticket has
- * left the Express board or been closed. Returns a warning for the console, or null.
+ * (when the console loads): finishes queued ticket updates, and updates approved visits whose ticket
+ * has been closed or has left the Express board. Returns a warning for the console, or null.
  */
 function te_cw_sync(PDO $db): ?string
 {
@@ -277,15 +253,6 @@ function te_cw_sync(PDO $db): ?string
     te_set_setting($db, 'cw_last_sync', (string) time());
     $warn = null;
     try {
-        $q = $db->prepare("SELECT * FROM appointments WHERE cw_ticket IS NULL AND status IN ('pending','asked','confirmed') AND created > ? ORDER BY id LIMIT 10");
-        $q->execute([te_now_ms() - 14 * 86400000]);
-        foreach ($q->fetchAll() as $a) {
-            try { te_cw_open_ticket($db, $a); }
-            catch (Throwable $e) { $db->prepare('UPDATE appointments SET cw_error=? WHERE id=?')->execute([$e->getMessage(), $a['id']]); $warn = $e->getMessage(); }
-        }
-        foreach ($db->query('SELECT * FROM appointments WHERE cw_ticket IS NOT NULL AND cw_notified=0 ORDER BY id LIMIT 10')->fetchAll() as $a) {
-            te_cw_send_notice($db, $a, (int) $a['cw_ticket']);
-        }
         foreach ($db->query('SELECT id, cw_ticket, cw_push FROM appointments WHERE cw_ticket IS NOT NULL AND cw_push IS NOT NULL LIMIT 20')->fetchAll() as $a) {
             $w = te_cw_push($db, (int) $a['id'], (int) $a['cw_ticket'], []);
             if ($w) { $warn = $w; }
