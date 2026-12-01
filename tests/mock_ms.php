@@ -100,6 +100,8 @@ if (preg_match('#^/v4_6_release/apis/3\.0(/.*)$#', $path, $m)) {
             if ($op['path'] === '/status') { $sid = $op['value']['id']; $tickets[$id]['status'] = ['id' => $sid, 'name' => $statuses[$sid]]; $tickets[$id]['closedFlag'] = in_array($sid, [3, 4]); }
             if ($op['path'] === '/summary') { $tickets[$id]['summary'] = $op['value']; }
             if ($op['path'] === '/requiredDate') { $tickets[$id]['requiredDate'] = $op['value']; }
+            if ($op['path'] === '/company') { $tickets[$id]['company'] = $op['value']; }
+            if ($op['path'] === '/contact') { $tickets[$id]['contact'] = $op['value']; }
         }
         $save(); echo json_encode($tickets[$id]); exit;
     }

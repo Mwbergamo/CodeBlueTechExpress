@@ -205,6 +205,10 @@ function te_cw_apply(int $ticket, array &$job, ?PDO $db = null, ?int $apptId = n
         unset($job['move']);
         if ($db && function_exists('te_roster_invalidate')) { te_roster_invalidate($db); }
     }
+    if (!empty($job['account']) && $db && $apptId) {   // approved: the customer becomes a ConnectWise company and contact, and the ticket moves to them
+        $job['notes'][] = te_appt_account($db, $apptId, $ticket);
+        unset($job['account']);
+    }
     while (!empty($job['notes'])) { te_cw_note($ticket, (string) $job['notes'][0]); array_shift($job['notes']); }
 }
 
@@ -301,3 +305,5 @@ function te_cw_sync(PDO $db): ?string
     te_set_setting($db, 'cw_warning', $warn ?? '');
     return $warn;
 }
+
+require_once __DIR__ . '/ratesheet.php';

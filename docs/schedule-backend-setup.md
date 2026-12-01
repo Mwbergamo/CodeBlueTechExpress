@@ -125,3 +125,7 @@ A successful signature creates the **company** (status Active, checked after cre
 ConnectWise needs read/write on Company > Companies, Contacts and Company Status (read), plus Territories (read). Optional `config.php` keys: `rs_reps` (sender names), `rs_rates` (`['Warsaw'=>173.25,'Richmond'=>180]`), `rs_territory_id` (default 45), `rs_territories`, `rs_team_member` (default 202), `rs_terms_field_id` (default 34, set 0 to skip), `site_base`.
 
 Deploy: add `rate-sheet` to the folders copied in `.cpanel.yml`. The older `/ratesheet/` folder is not used by this feature.
+
+## Approved visit requests become ConnectWise customers
+
+When staff approve a visit request, Express creates a ConnectWise company named for the person (status Active, Warsaw territory, same defaults as rate sheets), adds the contact with phone and email, and moves the request's ticket from the holding company (`company` in the `cw` block) onto the new company and contact. Someone who already has an account (an earlier visit or a signed rate sheet with the same email) is reused, not duplicated. The address is split into street, city, state and ZIP when it reads "street, city, ST 12345"; otherwise it all goes on address line 1. If ConnectWise refuses, the approval and Scheduled status still go through, the console shows the warning, and the company step retries on its own.

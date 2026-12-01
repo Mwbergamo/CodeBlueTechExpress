@@ -205,7 +205,7 @@ CREATE TABLE IF NOT EXISTS ratelimit_rs (ip TEXT NOT NULL, at INTEGER NOT NULL);
 SQL);
     // Columns added after the first release (safe to run on every request).
     $have = array_column($db->query('PRAGMA table_info(appointments)')->fetchAll(), 'name');
-    foreach (['cw_ticket INTEGER', 'cw_error TEXT', 'cw_push TEXT', 'cw_notified INTEGER NOT NULL DEFAULT 0', 'tech_id INTEGER', 'tech_name TEXT', 'sched_entry INTEGER'] as $def) {
+    foreach (['cw_ticket INTEGER', 'cw_error TEXT', 'cw_push TEXT', 'cw_notified INTEGER NOT NULL DEFAULT 0', 'tech_id INTEGER', 'tech_name TEXT', 'sched_entry INTEGER', 'cw_company INTEGER', 'cw_contact INTEGER'] as $def) {
         if (!in_array(strtok($def, ' '), $have, true)) { $db->exec('ALTER TABLE appointments ADD COLUMN ' . $def); }
     }
     return $db;

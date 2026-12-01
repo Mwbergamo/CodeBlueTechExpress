@@ -4,7 +4,7 @@ require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/graph.php';
 require __DIR__ . '/lib/connectwise.php';
 require __DIR__ . '/lib/roster.php';
-require __DIR__ . '/lib/ratesheet.php';
+require_once __DIR__ . '/lib/ratesheet.php';
 
 /*
  * Staff API for the Schedule Manager (Microsoft 365 sign-in required).
@@ -125,13 +125,14 @@ function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $use
     $job = ['notes' => []];
     if ($act === 'confirm') {
         $job['status'] = (string) ($c['status_scheduled'] ?? 'Scheduled');
+        $job['account'] = true;
         if (!empty($row['tech_id'])) { $job['entry'] = te_entry_for($row); }
         $job['notes'][] = ($row['tech_name'] ? 'Assigned to ' . $row['tech_name'] . '. ' : '') . 'Approved by ' . $who . ' in the Schedule Manager for ' . te_when($row['day'], (int) $row['hour']) . '. Confirmation emailed to the customer.';
     } elseif ($act === 'deny') {
         if (!empty($c['status_denied'])) { $job['status'] = (string) $c['status_denied']; }
         $job['notes'][] = 'Declined by ' . $who . ' in the Schedule Manager. Customer emailed.';
     } elseif ($act === 'ask') {
-        $job['notes'][] = 'Question sent to the customer by ' . $who . ': ' . ($ctx['question'] ?? '');
+        return null;   // questions stay in the Schedule Manager; nothing is written to ConnectWise until the visit is approved
     } elseif ($act === 'reschedule') {
         $job['summary'] = te_cw_summary($row);
         $job['required'] = te_cw_required($row);

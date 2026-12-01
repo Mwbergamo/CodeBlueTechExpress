@@ -216,9 +216,8 @@
           '\n\nIf that time does not work for you, just reply to this email or call ' + STORE.phone + ' and we will find another one.\n\nThank you for your patience.' + sig };
     }
     if (kind === 'deny') {
-      return { subject: 'About your request for ' + dayShort(a.day) + ' at ' + hourLabel(a.hour),
-        body: 'Hi ' + first + ',\n\nThank you for reaching out. Unfortunately we are not able to schedule the visit you asked for on ' + when + '.\n\n' + (ctx.reason || DENY_REASONS[1]) +
-          '\n\nWe would still like to help. Please call us at ' + STORE.phone + ' or reply to this email and we will work out the best next step.' + sig };
+      return { subject: 'Your CodeBlue Tech Express scheduling request',
+        body: 'Hi ' + first + ',\n\nThank you for your scheduling request. Unfortunately, your request could not be met at this time.\n\nPlease contact us at 804-456-4500 or email express@codebluetechnology.com for more information.\n\nCodeBlue Tech Express' };
     }
     if (kind === 'release') {
       return { subject: 'Your hold at CodeBlue Tech Express was released',
@@ -545,8 +544,8 @@
     if (M.kind === 'confirm') { return mailForm('confirm', a, {}, techField(M), 'Confirm ' + esc(a.name.split(' ')[0]) + '\'s visit', dayLong(a.day) + ' at ' + hourLabel(a.hour) + '. This sends the confirmation email' + (S.techMode ? ' and puts the visit on the technician\'s ConnectWise calendar.' : '.'), 'Confirm and send'); }
     if (M.kind === 'deny') {
       var cancel = a.status === 'confirmed';
-      var rs = '<div class="field"><label for="m-reason">Reason to share</label><select id="m-reason" data-modal="reason">' + DENY_REASONS.map(function (r, i) { return '<option value="' + i + '"' + (+M.reason === i ? ' selected' : '') + '>' + esc(r) + '</option>'; }).join('') + '</select></div>';
-      return mailForm('deny', a, { reason: DENY_REASONS[M.reason || 0] }, rs, cancel ? 'Cancel this appointment' : 'Deny this request', 'The customer will be told and the seat is released.', cancel ? 'Cancel and send' : 'Deny and send');
+      var rs = '';
+      return mailForm('deny', a, {}, rs, cancel ? 'Cancel this appointment' : 'Deny this request', 'A short email goes to ' + esc(a.email) + ' and the seat is released. Nothing is added to ConnectWise.', cancel ? 'Cancel and send' : 'Deny and send');
     }
     if (M.kind === 'ask') {
       var q = '<div class="field"><label for="m-q">Your question</label><textarea id="m-q" style="min-height:90px" data-modal="question" placeholder="What would you like to ask?">' + esc(M.question || '') + '</textarea></div>';

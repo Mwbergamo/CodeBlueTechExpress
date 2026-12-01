@@ -164,26 +164,27 @@ function te_rs_territory(): int
 }
 
 /**
- * Creates (or finishes creating) the ConnectWise company and contact for a signed rate sheet.
- * Saves each id the moment it exists, so a retry never makes a second company. Throws on failure.
+ * Creates (or finishes creating) a ConnectWise company and contact: Active, Warsaw territory, named for the person.
+ * $p: name, first, last, addr1, addr2, city, state, zip, phone, email, company, contact, title, terms (bool).
+ * $save('company'|'contact', id) is called the moment each id exists, so a retry never makes a second company.
+ * Throws on failure. Returns ['company','contact','status'].
  */
-function te_rs_create_cw(PDO $db, array $r): array
+function te_cw_account(PDO $db, array $p, callable $save): array
 {
     if (!te_cw_enabled()) { throw new RuntimeException('ConnectWise is not connected on this server: ' . te_cw_why()); }
-    $id = (int) $r['id'];
-    $name = trim($r['first_name'] . ' ' . $r['last_name']);   // the customer's name is the company name
+    $name = $p['name'];
     $active = te_rs_active_id($db);
-    $company = (int) $r['cw_company'];
+    $company = (int) ($p['company'] ?? 0);
 
     if (!$company) {
         $body = [
             'identifier' => te_rs_account_id($name), 'name' => $name, 'country' => ['id' => 1], 'status' => ['id' => $active],
             'site' => ['name' => 'Main'], 'territory' => ['id' => te_rs_territory()],
             'accountNumber' => te_rs_account_id($name), 'dateAcquired' => gmdate('Y-m-d\T00:00:00\Z'),
-            'addressLine1' => $r['addr1'], 'city' => $r['city'], 'state' => te_rs_state((string) $r['state']), 'zip' => $r['zip'],
+            'addressLine1' => $p['addr1'], 'city' => $p['city'], 'state' => te_rs_state((string) $p['state']), 'zip' => $p['zip'],
         ];
-        if ($r['addr2'] !== null && $r['addr2'] !== '') { $body['addressLine2'] = $r['addr2']; }
-        $field = (int) te_cfg('rs_terms_field_id', 34);   // "Terms Renewal Date": sign-up date plus a year
+        if (($p['addr2'] ?? '') !== '') { $body['addressLine2'] = $p['addr2']; }
+        $field = !empty($p['terms']) ? (int) te_cfg('rs_terms_field_id', 34) : 0;   // "Terms Renewal Date": sign-up date plus a year
         if ($field > 0) { $body['customFields'] = [['id' => $field, 'value' => gmdate('Y-m-d\T00:00:00\Z', strtotime('+365 days'))]]; }
         for ($try = 1;; $try++) {
             try { $made = te_cw_call('POST', '/company/companies', $body); break; }
@@ -195,26 +196,26 @@ function te_rs_create_cw(PDO $db, array $r): array
         }
         if (empty($made['id'])) { throw new RuntimeException('ConnectWise did not return the new company.'); }
         $company = (int) $made['id'];
-        $db->prepare('UPDATE ratesheets SET cw_company=? WHERE id=?')->execute([$company, $id]);
+        $save('company', $company);
         $member = (int) te_cfg('rs_team_member', 202);   // account manager and sales rep on the new company
         if ($member > 0) {
             foreach ([['teamRole' => ['id' => 3], 'salesFlag' => true], ['teamRole' => ['id' => 1], 'accountManagerFlag' => true]] as $t) {
                 try { te_cw_call('POST', '/company/companies/' . $company . '/teams', $t + ['member' => ['id' => $member]]); }
-                catch (Throwable $e) { error_log('te rs team: ' . $e->getMessage()); }
+                catch (Throwable $e) { error_log('te cw team: ' . $e->getMessage()); }
             }
         }
     }
 
-    $contact = (int) $r['cw_contact'];
+    $contact = (int) ($p['contact'] ?? 0);
     if (!$contact) {
-        $c = te_cw_call('POST', '/company/contacts', ['firstName' => $r['first_name'], 'lastName' => $r['last_name'], 'company' => ['id' => $company], 'title' => 'Rate Sheet Sign Up', 'types' => [['id' => 3]]]);
+        $c = te_cw_call('POST', '/company/contacts', ['firstName' => $p['first'], 'lastName' => $p['last'], 'company' => ['id' => $company], 'title' => $p['title'], 'types' => [['id' => 3]]]);
         if (empty($c['id'])) { throw new RuntimeException('ConnectWise did not return the new contact.'); }
         $contact = (int) $c['id'];
-        $db->prepare('UPDATE ratesheets SET cw_contact=? WHERE id=?')->execute([$contact, $id]);
-        foreach ([[2, 'Phone', (string) $r['phone']], [1, 'Email', (string) $r['cust_email']]] as [$type, $kind, $val]) {
+        $save('contact', $contact);
+        foreach ([[2, 'Phone', (string) $p['phone']], [1, 'Email', (string) $p['email']]] as [$type, $kind, $val]) {
             if ($val === '') { continue; }
             try { te_cw_call('POST', '/company/contacts/' . $contact . '/communications', ['type' => ['id' => $type], 'value' => $val, 'communicationType' => $kind, 'defaultFlag' => true]); }
-            catch (Throwable $e) { error_log('te rs contact ' . $kind . ': ' . $e->getMessage()); }
+            catch (Throwable $e) { error_log('te cw contact ' . $kind . ': ' . $e->getMessage()); }
         }
     }
 
@@ -228,8 +229,73 @@ function te_rs_create_cw(PDO $db, array $r): array
             $st = te_cw_call('GET', '/company/companies/' . $company . '?fields=' . rawurlencode('id,status'));
             $status = (string) ($st['status']['name'] ?? '');
         }
-    } catch (Throwable $e) { error_log('te rs status check: ' . $e->getMessage()); }
+    } catch (Throwable $e) { error_log('te cw status check: ' . $e->getMessage()); }
     return ['company' => $company, 'contact' => $contact, 'status' => $status !== '' ? $status : 'Active'];
+}
+
+/** Rate sheet row -> company and contact. */
+function te_rs_create_cw(PDO $db, array $r): array
+{
+    $id = (int) $r['id'];
+    return te_cw_account($db, [
+        'name' => trim($r['first_name'] . ' ' . $r['last_name']), 'first' => $r['first_name'], 'last' => $r['last_name'],   // the customer's name is the company name
+        'addr1' => $r['addr1'], 'addr2' => (string) $r['addr2'], 'city' => $r['city'], 'state' => $r['state'], 'zip' => $r['zip'],
+        'phone' => $r['phone'], 'email' => $r['cust_email'], 'company' => $r['cw_company'], 'contact' => $r['cw_contact'], 'title' => 'Rate Sheet Sign Up', 'terms' => true,
+    ], function (string $k, int $v) use ($db, $id): void {
+        $db->prepare('UPDATE ratesheets SET cw_' . $k . '=? WHERE id=?')->execute([$v, $id]);
+    });
+}
+
+/** "First Middle Last" -> [first, last]; one word -> [word, '']. */
+function te_split_name(string $name): array
+{
+    $name = trim((string) preg_replace('/\s+/', ' ', $name));
+    $i = strrpos($name, ' ');
+    return $i === false ? [$name, ''] : [substr($name, 0, $i), substr($name, $i + 1)];
+}
+
+/** "12 Water St, Warsaw, VA 22572" -> parts when it reads that way; otherwise the whole text is line 1. */
+function te_split_address(string $a): array
+{
+    $a = trim((string) preg_replace('/\s+/', ' ', $a));
+    if (preg_match('/^(.+?),\s*([^,]+),\s*([A-Za-z]{2}|[A-Za-z .]{4,})\.?,?\s+(\d{5})(?:-\d{4})?$/', $a, $m)) {
+        return ['addr1' => trim($m[1]), 'city' => trim($m[2]), 'state' => trim($m[3]), 'zip' => $m[4]];
+    }
+    return ['addr1' => $a, 'city' => '', 'state' => '', 'zip' => ''];
+}
+
+/**
+ * An approved visit request becomes a customer in ConnectWise (company named for the person, Active, Warsaw
+ * territory, plus the contact) and its ticket moves onto that company. A person who already has an account
+ * here (an earlier visit, or a signed rate sheet with the same email) is reused, never duplicated.
+ */
+function te_appt_account(PDO $db, int $apptId, int $ticket): string
+{
+    $q = $db->prepare('SELECT * FROM appointments WHERE id=?'); $q->execute([$apptId]);
+    $a = $q->fetch();
+    $company = (int) $a['cw_company']; $contact = (int) $a['cw_contact'];
+    $email = strtolower(trim((string) $a['email']));
+    if (!$company && $email !== '') {
+        $f = $db->prepare('SELECT cw_company, cw_contact FROM appointments WHERE lower(email)=? AND cw_company IS NOT NULL AND id<>? ORDER BY id DESC LIMIT 1');
+        $f->execute([$email, $apptId]);
+        $old = $f->fetch();
+        if (!$old) {
+            $f = $db->prepare("SELECT cw_company, cw_contact FROM ratesheets WHERE lower(cust_email)=? AND cw_company IS NOT NULL AND status IN ('signed','failed') ORDER BY id DESC LIMIT 1");
+            $f->execute([$email]);
+            $old = $f->fetch();
+        }
+        if ($old) { $company = (int) $old['cw_company']; $contact = (int) $old['cw_contact']; }
+    }
+    [$first, $last] = te_split_name((string) $a['name']);
+    $res = te_cw_account($db, ['name' => trim((string) $a['name']), 'first' => $first, 'last' => $last, 'phone' => (string) $a['phone'], 'email' => (string) $a['email'],
+        'company' => $company, 'contact' => $contact, 'title' => 'Express Visit', 'terms' => false, 'addr2' => ''] + te_split_address((string) $a['address']),
+        function (string $k, int $v) use ($db, $apptId): void { $db->prepare('UPDATE appointments SET cw_' . $k . '=? WHERE id=?')->execute([$v, $apptId]); });
+    $db->prepare('UPDATE appointments SET cw_company=?, cw_contact=? WHERE id=?')->execute([$res['company'], $res['contact'], $apptId]);
+    te_cw_call('PATCH', '/service/tickets/' . $ticket, [
+        ['op' => 'replace', 'path' => '/company', 'value' => ['id' => $res['company']]],
+        ['op' => 'replace', 'path' => '/contact', 'value' => ['id' => $res['contact']]],
+    ]);
+    return 'Customer set up in ConnectWise: company #' . $res['company'] . ' (' . $res['status'] . '), contact #' . $res['contact'] . '.';
 }
 
 /**

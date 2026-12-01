@@ -104,6 +104,35 @@ try:
     check('ticket moved to Scheduled', tk['status']['name'] == 'Scheduled', tk['status'])
     check('ticket note records who approved', any('Approved by Test Tech' in x for x in tk['notes']), tk['notes'])
 
+    # 2b. Approval sets the customer up in ConnectWise and moves the ticket onto them
+    def cos(): return json.load(open(T + '/cw-companies.json')) if os.path.exists(T + '/cw-companies.json') else {'companies': {}, 'contacts': {}, 'comms': []}
+    lc = [v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']
+    check('approving creates the company named for the customer, Active, Warsaw territory', len(lc) == 1 and lc[0]['status']['name'] == 'Active' and lc[0]['territory']['id'] == 52 and lc[0]['addressLine1'] == '1 Main St, Warsaw, VA', lc)
+    check('the ticket moved onto that company and contact', tk['company'].get('id') == lc[0]['id'] and tk['contact'].get('id'), tk.get('company'))
+    check('the ticket note names the new company', any('Customer set up in ConnectWise' in x for x in tk['notes']), tk['notes'])
+    ln = [a for a in state()['appts'] if a['name'] == 'Linda Carter'][0]
+    # same person again (same email): reuse, never a second company
+    n[0] += 1
+    rc, rj, _ = call(pub, 'POST', '/api/appointments.php', dict(start=f'{D1}T14:00', reason='Again', name='Linda Carter', address='1 Main St, Warsaw, VA', phone='(804) 555-0100', email=ln['email']),
+         headers={'CF-Connecting-IP': f'10.0.1.{n[0]}'})
+    print('again booking', rc, rj) if rc != 200 else None
+    again = [a for a in state()['appts'] if a['name'] == 'Linda Carter' and a['id'] != ln['id']][0]
+    act({'action': 'confirm', 'id': again['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    check('a returning customer reuses their ConnectWise company', len([v for v in cos()['companies'].values() if v['name'] == 'Linda Carter']) == 1 and tickets()[again['sr']]['company'].get('id') == lc[0]['id'], len(cos()['companies']))
+    # ConnectWise refuses the company: the visit is still scheduled, and it finishes on its own later
+    open(T + '/cw_fail_company', 'w').close()
+    book(D1, 15, 'Nora Quill'); nq = find(state(), 'Nora Quill')
+    c, js, _ = act({'action': 'confirm', 'id': nq['id'], 'subject': 'Confirmed', 'body': 'ok'})
+    check('a company failure does not undo the approval, and warns', c == 200 and js.get('warning') and tickets()[nq['sr']]['status']['name'] == 'Scheduled', (c, js.get('warning')))
+    os.remove(T + '/cw_fail_company')
+    state(); state()
+    check('the retry then creates the company and moves the ticket', any(v['name'] == 'Nora Quill' for v in cos()['companies'].values()) and tickets()[nq['sr']]['company'].get('id'), tickets()[nq['sr']].get('company'))
+
+    # 2c. A question stays in the Schedule Manager: nothing is written to ConnectWise
+    book(D1, 13, 'Quin Ask'); qa = find(state(), 'Quin Ask'); before_notes = list(tickets()[qa['sr']]['notes'])
+    c, js, _ = act({'action': 'ask', 'id': qa['id'], 'question': 'What model is it?', 'subject': 'Question', 'body': 'What model?'})
+    check('asking a question adds nothing to the ticket and creates no company', c == 200 and tickets()[qa['sr']]['notes'] == before_notes and not any(v['name'] == 'Quin Ask' for v in cos()['companies'].values()), (c, tickets()[qa['sr']]['notes']))
+
     # 3. deny -> Declined
     book(D1, 11, 'Tom Gray'); st = state(); tom = find(st, 'Tom Gray')
     c, js, _ = act({'action': 'deny', 'id': tom['id'], 'subject': 'About your request', 'body': 'Sorry.'})

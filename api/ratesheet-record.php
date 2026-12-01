@@ -3,7 +3,7 @@ declare(strict_types=1);
 require __DIR__ . '/lib/bootstrap.php';
 require __DIR__ . '/lib/graph.php';
 require __DIR__ . '/lib/connectwise.php';
-require __DIR__ . '/lib/ratesheet.php';
+require_once __DIR__ . '/lib/ratesheet.php';
 
 /*
  * Printable record of one rate sheet (what was sent, and when signed: terms, signature, time, address).
