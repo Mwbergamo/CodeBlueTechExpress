@@ -9,7 +9,7 @@ require_once __DIR__ . '/lib/ratesheet.php';
 /*
  * Staff API for the Schedule Manager (Microsoft 365 sign-in required).
  *   GET  ?action=state  -> everything the console shows, plus a CSRF token
- *   POST {action:...}   -> confirm | reschedule | deny | ask | finish | capacity | defaultcap | signout
+ *   POST {action:...}   -> confirm | reschedule | deny | finish | capacity | defaultcap | signout
  *                          rs_send | rs_resend | rs_retry | rs_void (rate sheets)
  *                          saveitem | removeitem | addphoto | delphoto | mainphoto | pickup | release (inventory and pickup holds)
  * Customer emails are written by the technician in the console, but the
@@ -131,8 +131,6 @@ function te_cw_after(PDO $db, array $before, string $act, array $ctx, array $use
     } elseif ($act === 'deny') {
         if (!empty($c['status_denied'])) { $job['status'] = (string) $c['status_denied']; }
         $job['notes'][] = 'Declined by ' . $who . ' in the Schedule Manager. Customer emailed.';
-    } elseif ($act === 'ask') {
-        return null;   // questions stay in the Schedule Manager; nothing is written to ConnectWise until the visit is approved
     } elseif ($act === 'reschedule') {
         $job['summary'] = te_cw_summary($row);
         $job['required'] = te_cw_required($row);
@@ -399,7 +397,7 @@ if ($act === 'finish') {
     te_json(te_state($db, $user, te_cw_after($db, $a, 'finish', ['at' => $at], $user)));
 }
 
-if (!in_array($act, ['confirm', 'deny', 'ask', 'reschedule'], true)) { te_fail(400, 'Unknown action.'); }
+if (!in_array($act, ['confirm', 'deny', 'reschedule'], true)) { te_fail(400, 'Unknown action.'); }
 
 if ($act === 'confirm') {
     if (!$open) { te_fail(409, 'That request was already handled.'); }
@@ -407,17 +405,12 @@ if ($act === 'confirm') {
     $techPick = null;
     if (te_roster_on($db) && ($free = te_free_techs($db, $a['day'], (int) $a['hour'], $id, true)) !== null) {
         $tid = (int) ($in['tech'] ?? 0);
-        if (!$free) { te_fail(409, 'No technician is free at ' . te_when($a['day'], (int) $a['hour']) . ' in ConnectWise. Reschedule this request or ask the customer.'); }
+        if (!$free) { te_fail(409, 'No technician is free at ' . te_when($a['day'], (int) $a['hour']) . ' in ConnectWise. Reschedule this request or deny it.'); }
         if (!isset($free[$tid])) { te_fail(409, 'Pick which technician takes this visit (only technicians free at that time can be chosen).'); }
         $techPick = [$tid, $free[$tid]];
     } elseif (te_confirmed($db, $a['day'], (int) $a['hour'], $id) >= te_cap_of($db, $a['day'])) { te_fail(409, 'All seats this hour are already confirmed.'); }
 }
 if ($act === 'deny' && !$open) { te_fail(409, 'That request was already handled.'); }
-if ($act === 'ask') {
-    if (!$open) { te_fail(409, 'That request was already handled.'); }
-    $question = te_clean((string) ($in['question'] ?? ''), 2000);
-    if ($question === '') { te_fail(400, 'Type your question first.'); }
-}
 if ($act === 'reschedule') {
     if (!$open && $a['status'] !== 'confirmed') { te_fail(409, 'That visit cannot be moved.'); }
     $nd = (string) ($in['day'] ?? ''); $nh = (int) ($in['hour'] ?? -1);
@@ -437,12 +430,9 @@ if ($act === 'confirm') {
     $db->prepare("UPDATE appointments SET status='confirmed', tech_id=?, tech_name=? WHERE id=?")->execute([$techPick[0] ?? null, $techPick[1] ?? null, $id]);
 } elseif ($act === 'deny') {
     $db->prepare("UPDATE appointments SET status='denied' WHERE id=?")->execute([$id]);
-} elseif ($act === 'ask') {
-    $db->prepare("UPDATE appointments SET status='asked' WHERE id=?")->execute([$id]);
-    $db->prepare('INSERT INTO messages (appt_id, sender, at, text) VALUES (?, ?, ?, ?)')->execute([$id, 'us', te_now_ms(), $question]);
 } else {
     $db->prepare("UPDATE appointments SET moved_day=?, moved_hour=?, day=?, hour=?, status=CASE WHEN status='asked' THEN 'pending' ELSE status END WHERE id=?")
        ->execute([$a['day'], $a['hour'], $nd, $nh, $id]);
 }
 $db->exec('COMMIT');
-te_json(te_state($db, $user, te_cw_after($db, $a, $act, ['question' => $question ?? ''], $user)));
+te_json(te_state($db, $user, te_cw_after($db, $a, $act, [], $user)));

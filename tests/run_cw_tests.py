@@ -128,11 +128,6 @@ try:
     state(); state()
     check('the retry then creates the company and moves the ticket', any(v['name'] == 'Nora Quill' for v in cos()['companies'].values()) and tickets()[nq['sr']]['company'].get('id'), tickets()[nq['sr']].get('company'))
 
-    # 2c. A question stays in the Schedule Manager: nothing is written to ConnectWise
-    book(D1, 13, 'Quin Ask'); qa = find(state(), 'Quin Ask'); before_notes = list(tickets()[qa['sr']]['notes'])
-    c, js, _ = act({'action': 'ask', 'id': qa['id'], 'question': 'What model is it?', 'subject': 'Question', 'body': 'What model?'})
-    check('asking a question adds nothing to the ticket and creates no company', c == 200 and tickets()[qa['sr']]['notes'] == before_notes and not any(v['name'] == 'Quin Ask' for v in cos()['companies'].values()), (c, tickets()[qa['sr']]['notes']))
-
     # 3. deny -> Declined
     book(D1, 11, 'Tom Gray'); st = state(); tom = find(st, 'Tom Gray')
     c, js, _ = act({'action': 'deny', 'id': tom['id'], 'subject': 'About your request', 'body': 'Sorry.'})

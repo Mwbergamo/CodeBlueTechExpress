@@ -127,8 +127,7 @@ try:
     c, js, _ = call(staff, 'POST', '/api/manager.php', {'action': 'reschedule', 'id': tom['id'], 'day': s2, 'hour': 12, 'subject': 's', 'body': 'b'}, H)
     check('reschedule to the same time refused', c == 400, (c, js))
     c, js, _ = call(staff, 'POST', '/api/manager.php', {'action': 'ask', 'id': tom['id'], 'question': 'What model is it?', 'subject': 'Question', 'body': 'What model?'}, H)
-    t = [a for a in js['appts'] if a['id'] == tom['id']][0] if c == 200 else {}
-    check('ask records the question in the thread', c == 200 and t['status'] == 'asked' and t['thread'][0]['text'] == 'What model is it?', (c, js))
+    check('asking a question is no longer an action', c == 400, (c, js))
 
     # mail failure must not change anything
     open(T + '/fail_mail', 'w').write('x')
@@ -136,7 +135,7 @@ try:
     c, js, _ = call(staff, 'POST', '/api/manager.php', {'action': 'deny', 'id': tom['id'], 'subject': 's', 'body': 'b'}, H)
     c2, st2, _ = call(staff, 'GET', '/api/manager.php')
     still = [a for a in st2['appts'] if a['id'] == tom['id']][0]['status']
-    check('failed email = 502 and no status change', c == 502 and still == 'asked' and len(mails()) == n_before, (c, js, still))
+    check('failed email = 502 and no status change', c == 502 and still == 'pending' and len(mails()) == n_before, (c, js, still))
     os.remove(T + '/fail_mail')
     c, js, _ = call(staff, 'POST', '/api/manager.php', {'action': 'deny', 'id': tom['id'], 'subject': 'About your request', 'body': 'Sorry.'}, H)
     check('deny works once mail is back', c == 200 and [a for a in js['appts'] if a['id'] == tom['id']][0]['status'] == 'denied', (c, js))

@@ -125,8 +125,7 @@
       A({ day: wd(1), hour: 11, name: 'Tom Gray', phone: '(804) 555-0120', email: 'tgray@example.com', address: '9 Bay Rd, Kilmarnock, VA 22482', reason: 'Phone photos will not back up.', status: 'pending' }),
       A({ day: wd(1), hour: 11, name: 'Walter Dobbins', phone: '(804) 555-0161', email: 'wdobbins@example.com', address: '1500 Northumberland Hwy, Callao, VA 22435', reason: 'New desktop, need help moving my files over.', status: 'pending' }),
       A({ day: wd(2), hour: 11, name: 'Priya Natarajan', phone: '(804) 555-0109', email: 'priya.n@example.com', address: '17 River Dr, Warsaw, VA 22572', reason: 'Printer will not connect to the Wi-Fi.', status: 'pending' }),
-      A({ day: wd(2), hour: 12, name: 'George Ellis', phone: '(804) 555-0134', email: 'gellis@example.com', address: '302 Hull St, Montross, VA 22520', reason: 'Not sure, the computer just acts strange.', status: 'asked',
-        thread: [{ from: 'us', at: Date.now() - 5 * 3600e3, text: 'Hi George, can you tell us what kind of computer it is and what it does when it acts strange?' }] }),
+      A({ day: wd(2), hour: 12, name: 'George Ellis', phone: '(804) 555-0134', email: 'gellis@example.com', address: '302 Hull St, Montross, VA 22520', reason: 'Not sure, the computer just acts strange.', status: 'pending' }),
       A({ day: wd(3), hour: 14, name: 'Janet Whitlock', phone: '(804) 555-0190', email: 'janet.w@example.com', address: '6 Church Ln, Warsaw, VA 22572', reason: '', status: 'pending' }),
       A({ day: wd(3), hour: 13, name: 'Ron Baxter', phone: '(804) 555-0146', email: 'rbaxter@example.com', address: '77 Lancaster Dr, Kilmarnock, VA 22482', reason: 'Security camera app stopped showing my cameras.', status: 'confirmed' }),
       A({ day: wd(3), hour: 13, name: 'Alice Moreno', phone: '(804) 555-0155', email: 'alice.m@example.com', address: '140 Beale Dr, Warsaw, VA 22572', reason: 'Email on my phone stopped syncing.', status: 'confirmed' }),
@@ -223,9 +222,7 @@
       return { subject: 'Your hold at CodeBlue Tech Express was released',
         body: 'Hi ' + first + ',\n\nWe released your pickup hold on ' + (a.itemName || 'your item') + '. It is back on the shelf.\n\nIf you still want it, you can place a new hold on our website or call us at ' + STORE.phone + '.' + sig };
     }
-    return { subject: 'A quick question about your visit on ' + dayShort(a.day),
-      body: 'Hi ' + first + ',\n\nThanks for requesting a visit on ' + when + '. Before we confirm it, we have a quick question:\n\n' + (ctx.question || '') +
-        '\n\nYou can reply to this email or call us at ' + STORE.phone + '. Your time is being held for you in the meantime.' + sig };
+    return { subject: '', body: '' };
   }
   function sendMail(kind, a, subject, body) {
     // DATA hook: POST to the central mailer. In demo, keep a copy in the Sent tab.
@@ -243,9 +240,8 @@
     if (kind === 'confirm') { a.status = 'confirmed'; var tp = S.techs.filter(function (x) { return x.id === ctx.tech; })[0]; if (tp) { a.tech = { id: tp.id, name: tp.name, onCalendar: true }; } }
     if (kind === 'reschedule') { a.movedFrom = { day: a.day, hour: a.hour }; a.day = ctx.day; a.hour = ctx.hour; if (a.status === 'asked') { a.status = 'pending'; } }
     if (kind === 'deny') { a.status = 'denied'; }
-    if (kind === 'ask') { a.status = 'asked'; a.thread.push({ from: 'us', at: Date.now(), text: ctx.question }); }
     sendMail(kind, a, subject, body);
-    var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question sent' };
+    var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied' };
     done(a, labels[kind] + '. Email sent to ' + a.email + '.');
   }
 
@@ -273,7 +269,6 @@
     if (act) {
       btns = '<button class="btn btn-primary btn-sm" data-act="confirm" data-id="' + a.id + '"' + (canConfirm ? '' : ' disabled title="' + (a.cwWait ? 'Waiting for the ConnectWise ticket to be created' : 'All seats this hour are already confirmed') + '"') + '>' + ic('check') + ' Confirm</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="reschedule" data-id="' + a.id + '">' + ic('calendar') + ' Reschedule</button>' +
-        '<button class="btn btn-ghost btn-sm" data-act="ask" data-id="' + a.id + '">' + ic('chat') + ' Ask a question</button>' +
         '<button class="btn btn-danger btn-sm" data-act="deny" data-id="' + a.id + '">Deny</button>';
     } else if (a.status === 'confirmed') {
       btns = '<button class="btn btn-ghost btn-sm" data-act="reschedule" data-id="' + a.id + '">' + ic('calendar') + ' Reschedule</button>' +
@@ -440,8 +435,8 @@
   }
 
   function vMail() {
-    if (!S.outbox.length) { return '<div class="m-intro"><h2>Sent emails</h2></div><div class="empty-state"><h3>Nothing sent yet</h3><p>Confirm, reschedule, deny or ask a question and the email shows up here.</p></div>'; }
-    var label = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question', release: 'Hold released' };
+    if (!S.outbox.length) { return '<div class="m-intro"><h2>Sent emails</h2></div><div class="empty-state"><h3>Nothing sent yet</h3><p>Confirm, reschedule or deny a request and the email shows up here.</p></div>'; }
+    var label = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', release: 'Hold released' };
     return '<div class="m-intro"><h2>Sent emails</h2><p>' + (DEMO ? 'Demo mode: these were not actually delivered.' : 'Copies of what customers received.') + '</p></div><div class="mails">' +
       S.outbox.map(function (m) {
         return '<details class="mail"><summary><span class="chip ' + (m.kind === 'deny' ? 'chip-denied' : m.kind === 'confirm' ? 'chip-confirmed' : 'chip-asked') + '">' + label[m.kind] + '</span><span class="subj">' + esc(m.subject) + '</span><span class="to">to ' + esc(m.name) + ' (' + esc(m.to) + ')</span></summary><pre>' + esc(m.body) + '</pre></details>';
@@ -495,7 +490,7 @@
     if (!S.techMode) { return ''; }
     if (M.free === undefined) { return '<p class="modal-sub">Checking who is free in ConnectWise...</p>'; }
     var list = M.free || [];
-    if (!list.length) { return '<p class="seatnote bad">No selected technician is free at this time in ConnectWise. Reschedule this request or ask the customer.</p>'; }
+    if (!list.length) { return '<p class="seatnote bad">No selected technician is free at this time in ConnectWise. Reschedule this request or deny it.</p>'; }
     return '<div class="field"><label for="m-tech">Technician for this visit</label><select id="m-tech" data-modal="tech"><option value="">Choose a technician...</option>' +
       list.map(function (t) { return '<option value="' + t.id + '"' + (+M.tech === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') + '</select></div>';
   }
@@ -546,11 +541,6 @@
       var cancel = a.status === 'confirmed';
       var rs = '';
       return mailForm('deny', a, {}, rs, cancel ? 'Cancel this appointment' : 'Deny this request', 'A short email goes to ' + esc(a.email) + ' and the seat is released. Nothing is added to ConnectWise.', cancel ? 'Cancel and send' : 'Deny and send');
-    }
-    if (M.kind === 'ask') {
-      var q = '<div class="field"><label for="m-q">Your question</label><textarea id="m-q" style="min-height:90px" data-modal="question" placeholder="What would you like to ask?">' + esc(M.question || '') + '</textarea></div>';
-      var html = mailForm('ask', a, { question: M.question || '' }, q, 'Ask ' + esc(a.name.split(' ')[0]) + ' a question', 'Their time stays held while you wait for an answer.', 'Send question');
-      return html;
     }
     if (M.kind === 'reschedule') {
       var days = UPCOMING.map(function (k) {
@@ -718,7 +708,7 @@
       return;
     }
     if (act === 'release') { openModal('release', id); return; }
-    if (act === 'confirm' || act === 'deny' || act === 'ask' || act === 'reschedule' || act === 'finish') { openModal(act, id); return; }
+    if (act === 'confirm' || act === 'deny' || act === 'reschedule' || act === 'finish') { openModal(act, id); return; }
     if (act === 'close') { S.modal = null; render(); return; }
     if (act === 'pickday') { S.modal.day = t.getAttribute('data-day'); S.modal.hour = null; render(); return; }
     if (act === 'pickhour') { S.modal.hour = +t.getAttribute('data-hour'); render(); return; }
@@ -794,9 +784,6 @@
     if (t.getAttribute('data-bind') === 'techQ') { S.modal.q = t.value; render(); var tq = $('#tech-q'); if (tq) { tq.focus(); tq.setSelectionRange(tq.value.length, tq.value.length); } return; }
     if (t.getAttribute('data-bind') === 'invQ') { S.invQ = t.value; render(); var q = $('#inv-q'); if (q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); } return; }
     if (t.getAttribute('data-draft')) { S.modal.draft[t.getAttribute('data-draft')] = t.type === 'checkbox' ? t.checked : t.value; return; }
-    if (t.getAttribute('data-modal') === 'question') {
-      S.modal.question = t.value; var a = find(S.modal.id), m = emailFor('ask', a, { question: t.value }); $('#m-body').value = m.body;
-    }
   });
   document.addEventListener('submit', function (e) {
     if (e.target.id === 'rs-form') {
@@ -852,18 +839,17 @@
     e.preventDefault();
     var M = S.modal, a = find(M.id), subj = $('#m-subj').value.trim(), body = $('#m-body').value.trim(), err = $('#m-err');
     if (!subj || !body) { err.textContent = 'Subject and message cannot be empty.'; return; }
-    if (M.kind === 'ask' && !(M.question || '').trim()) { err.textContent = 'Type your question first.'; $('#m-q').focus(); return; }
     if (M.kind === 'confirm' && seats(a.day, a.hour).confirmed >= seats(a.day, a.hour).cap) { err.textContent = 'All seats this hour are already confirmed.'; return; }
     if (M.kind === 'confirm' && S.techMode && !M.tech) { err.textContent = M.free && !M.free.length ? 'No technician is free at this time.' : 'Choose which technician takes this visit.'; var ms = $('#m-tech'); if (ms) { ms.focus(); } return; }
-    var ctx = { day: M.day, hour: M.hour, question: (M.question || '').trim(), tech: M.tech };
+    var ctx = { day: M.day, hour: M.hour, tech: M.tech };
     if (DEMO) { apply(M.kind, a, subj, body, ctx); return; }
     if (S.busy) { return; }
     S.busy = true; err.textContent = 'Sending...';
     var btn = e.target.querySelector('button[type="submit"]'); if (btn) { btn.disabled = true; }
-    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, question: ctx.question, tech: ctx.tech }).then(function (r) {
+    post({ action: M.kind, id: a.id, subject: subj, body: body, day: M.day, hour: M.hour, tech: ctx.tech }).then(function (r) {
       S.busy = false;
       if (r.ok) {
-        var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied', ask: 'Question sent' };
+        var labels = { confirm: 'Confirmed', reschedule: 'Rescheduled', deny: 'Denied' };
         done(a, labels[M.kind] + '. Email sent to ' + a.email + '.' + (S.warning ? ' ' + S.warning : ''));
       } else if (S.signedIn) {
         err.textContent = r.error; if (btn) { btn.disabled = false; }
