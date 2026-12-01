@@ -22,7 +22,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = "https://codebluetechexpress.com"
 PHONE = "(804) 456-4500"
 PHONE_TEL = "+18044564500"
-EMAIL = "hello@codebluetechnology.com"
+EMAIL = "express@codebluetechnology.com"
 ADDRESS_1 = "5020 Richmond Rd. Suite\u00a0B"
 ADDRESS_2 = "Warsaw, VA 22572"
 TAGLINE = "Technology is what we do, people are why we do it"
@@ -146,7 +146,6 @@ def footer():
     </div>
     <div class="footer-base">
       <span>&copy; 2026 CodeBlue Technology Express</span>
-      <span class="staff">Staff: <a href="register/index.html">Register</a> &middot; <a href="ratesheet/index.html">Rate Sheet</a></span>
     </div>
   </div>
 </footer>""" % {"tag": TAGLINE, "a1": ADDRESS_1, "a2": ADDRESS_2, "tel": PHONE_TEL, "phone": PHONE, "email": EMAIL}
@@ -568,7 +567,7 @@ PAGES["in-store"] = dict(
 PAGES["contact"] = dict(
     file="contact.html", nav="contact.html",
     title="Contact | CodeBlue Tech Express",
-    desc="Call (804) 456-4500, email hello@codebluetechnology.com or stop by 5020 Richmond Rd. Suite B in Warsaw, VA.",
+    desc="Call (804) 456-4500, email express@codebluetechnology.com or stop by 5020 Richmond Rd. Suite B in Warsaw, VA.",
     main="""
 <section class="page-head">
   <div class="container">
